@@ -1,0 +1,267 @@
+// Dibuja un fotograma del vídeo final. Lo usan la vista previa y la exportación (mismo resultado).
+import type { Project, Segment, Word } from '../types';
+import { rangos } from './autoedit';
+
+export const W = 1080, H = 1920;
+export const ZS = { x0: 120, x1: 900, y0: 250, y1: 1250 }; // zona segura TikTok + Reels
+const CX = (ZS.x0 + ZS.x1) / 2;
+const VERDE = '#A8E063', VERDE_OSC = '#26461C', CREMA = '#F6F2E6';
+const FUENTE = '-apple-system, "SF Pro Display", "Segoe UI", "Arial Black", Arial, sans-serif';
+const f = (px: number, peso = 900) => `${peso} ${px}px ${FUENTE}`;
+
+const tieneFiltro = typeof CanvasRenderingContext2D !== 'undefined' && 'filter' in CanvasRenderingContext2D.prototype;
+
+type Ctx = CanvasRenderingContext2D;
+
+export function zoomEn(seg: Segment, local: number) {
+  const k = seg.dur > 0 ? Math.min(1, local / seg.dur) : 0;
+  const e = k * k * (3 - 2 * k); // suavizado
+  switch (seg.zoom) {
+    case 'in': return 1 + 0.1 * e;
+    case 'out': return 1.12 - 0.12 * e;
+    case 'golpe': return 1.16;
+    default: return 1;
+  }
+}
+
+/** Dibuja la imagen del clip recortada a 9:16 con zoom y foco. */
+export function dibujarPlano(ctx: Ctx, img: CanvasImageSource, iw: number, ih: number, seg: Segment, local: number) {
+  const z = zoomEn(seg, local) * seg.crop;
+  const escala = Math.max(W / iw, H / ih) * z;
+  const dw = iw * escala, dh = ih * escala;
+  const x = (W - dw) * seg.focus[0];
+  const y = (H - dh) * seg.focus[1];
+  ctx.save();
+  if (tieneFiltro) ctx.filter = seg.bw ? 'grayscale(1) contrast(1.15)' : 'saturate(1.12) contrast(1.05)';
+  ctx.drawImage(img, x, y, dw, dh);
+  ctx.restore();
+  if (seg.bw && !tieneFiltro) {
+    const d = ctx.getImageData(0, 0, W, H);
+    const p = d.data;
+    for (let i = 0; i < p.length; i += 4) {
+      const l = 0.299 * p[i] + 0.587 * p[i + 1] + 0.114 * p[i + 2];
+      p[i] = p[i + 1] = p[i + 2] = Math.min(255, (l - 128) * 1.15 + 128);
+    }
+    ctx.putImageData(d, 0, 0);
+  }
+}
+
+// ------------------------------------------------------------------ utilidades de texto
+function lineas(ctx: Ctx, txt: string, maxw: number): string[] {
+  const out: string[] = [];
+  let cur = '';
+  for (const w of txt.split(/\s+/)) {
+    const t = cur ? cur + ' ' + w : w;
+    if (ctx.measureText(t).width <= maxw || !cur) cur = t;
+    else { out.push(cur); cur = w; }
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+function ajustar(ctx: Ctx, txt: string, px: number, maxw: number, maxl = 3) {
+  for (let s = px; s >= 36; s -= 4) {
+    ctx.font = f(s);
+    const ls = lineas(ctx, txt, maxw);
+    if (ls.length <= maxl && ls.every((l) => ctx.measureText(l).width <= maxw)) return { px: s, ls };
+  }
+  ctx.font = f(36);
+  return { px: 36, ls: lineas(ctx, txt, maxw) };
+}
+
+function caja(ctx: Ctx, x0: number, y0: number, x1: number, y1: number, color: string, r = 34, sombra = true) {
+  ctx.save();
+  if (sombra) { ctx.shadowColor = 'rgba(0,0,0,.35)'; ctx.shadowBlur = 24; ctx.shadowOffsetY = 8; }
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.roundRect(x0, y0, x1 - x0, y1 - y0, r);
+  ctx.fill();
+  ctx.restore();
+}
+
+/** Animación de entrada "pop": escala 0.85→1 en 0.18 s. */
+function pop(ctx: Ctx, t: number, ini: number, cx: number, cy: number, dibujar: () => void) {
+  // el gancho (t=0) aparece ya en el primer fotograma, sin animación
+  const k = ini <= 0.01 ? 1 : Math.min(1, Math.max(0, (t - ini) / 0.18));
+  const s = 0.85 + 0.15 * (1 - Math.pow(1 - k, 3)) + (k < 1 ? 0 : 0);
+  ctx.save();
+  ctx.globalAlpha = Math.min(1, k * 1.6);
+  ctx.translate(cx, cy); ctx.scale(s, s); ctx.translate(-cx, -cy);
+  dibujar();
+  ctx.restore();
+}
+
+// ------------------------------------------------------------------ tarjetas
+function tarjetaGancho(ctx: Ctx, p: Project, t: number, ini: number) {
+  const i = p.info;
+  pop(ctx, t, ini, CX, 520, () => {
+    if (i.serie) {
+      ctx.font = f(32, 800);
+      const tw = ctx.measureText(i.serie).width;
+      caja(ctx, CX - tw / 2 - 24, 268, CX + tw / 2 + 24, 330, VERDE_OSC, 30, false);
+      ctx.fillStyle = CREMA; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(i.serie, CX, 300);
+    }
+    const { px, ls } = ajustar(ctx, (i.gancho || '').toUpperCase(), 92, ZS.x1 - ZS.x0 - 70);
+    if (!ls.join('')) return;
+    const alto = ls.length * px * 1.1;
+    const y = 540 - alto / 2;
+    caja(ctx, ZS.x0 + 6, y - 40, ZS.x1 - 6, y + alto + 30, CREMA);
+    ctx.fillStyle = VERDE_OSC; ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.font = f(px);
+    ls.forEach((l, k) => ctx.fillText(l, CX, y + k * px * 1.1));
+  });
+}
+
+function tarjetaLugar(ctx: Ctx, p: Project, t: number, ini: number) {
+  const i = p.info;
+  if (!i.lugar) return;
+  pop(ctx, t, ini, CX, 900, () => {
+    const { px, ls } = ajustar(ctx, '📍 ' + i.lugar.toUpperCase(), 80, ZS.x1 - ZS.x0 - 60, 2);
+    const alto = ls.length * px * 1.1 + (i.zona ? 54 : 0);
+    const y = 880;
+    caja(ctx, ZS.x0 + 6, y - 34, ZS.x1 - 6, y + alto + 26, CREMA);
+    ctx.fillStyle = VERDE_OSC; ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.font = f(px);
+    ls.forEach((l, k) => ctx.fillText(l, CX, y + k * px * 1.1));
+    if (i.zona) { ctx.font = f(36, 700); ctx.fillStyle = '#5a5a50'; ctx.fillText(i.zona, CX, y + ls.length * px * 1.1 + 8); }
+  });
+}
+
+const FICHA = [
+  { k: 'color', nombre: '🎨 COLOR', nota: 'notaColor' },
+  { k: 'textura', nombre: '🥛 TEXTURA', nota: 'notaTextura' },
+  { k: 'sabor', nombre: '👅 SABOR', nota: 'notaSabor' },
+] as const;
+
+function tarjetaFicha(ctx: Ctx, p: Project, t: number, ini: number, idx: number) {
+  const it = FICHA[idx];
+  const valor = (p.info[it.k] || '').toUpperCase();
+  const nota = p.info[it.nota];
+  pop(ctx, t, ini, CX, 500, () => {
+    const y = 330;
+    // progreso 1/3
+    for (let k = 0; k < 3; k++) {
+      ctx.fillStyle = k <= idx ? VERDE : 'rgba(255,255,255,.55)';
+      ctx.beginPath(); ctx.arc(CX - 40 + k * 40, y - 32, 10, 0, 7); ctx.fill();
+    }
+    ctx.font = f(40, 900);
+    const tw = ctx.measureText(it.nombre).width;
+    caja(ctx, CX - tw / 2 - 34, y, CX + tw / 2 + 34, y + 76, VERDE, 38);
+    ctx.fillStyle = VERDE_OSC; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(it.nombre, CX, y + 40);
+    if (!valor) return;
+    const { px, ls } = ajustar(ctx, valor, 76, ZS.x1 - ZS.x0 - 70);
+    const alto = ls.length * px * 1.1;
+    const y2 = y + 110, extra = nota ? 80 : 0;
+    caja(ctx, ZS.x0 + 6, y2, ZS.x1 - 6, y2 + alto + 60 + extra, CREMA);
+    ctx.fillStyle = VERDE_OSC; ctx.textBaseline = 'top'; ctx.font = f(px);
+    ls.forEach((l, k) => ctx.fillText(l, CX, y2 + 30 + k * px * 1.1));
+    if (nota) {
+      ctx.font = `60px ${FUENTE}`; ctx.textBaseline = 'middle';
+      const hojas = '🍃'.repeat(nota) + '⚪'.repeat(5 - nota);
+      ctx.fillText(hojas, CX, y2 + alto + 80);
+    }
+  });
+}
+
+function tarjetaVeredicto(ctx: Ctx, p: Project, t: number, ini: number) {
+  const i = p.info;
+  pop(ctx, t, ini, CX, 630, () => {
+    const y0 = 300, y1 = 960;
+    caja(ctx, ZS.x0 + 6, y0, ZS.x1 - 6, y1, CREMA, 44);
+    ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+    ctx.fillStyle = '#6e785a'; ctx.font = f(40, 800); ctx.fillText('VEREDICTO', CX, y0 + 40);
+    ctx.fillStyle = VERDE_OSC; ctx.font = f(200); ctx.fillText(i.nota || '?', CX, y0 + 95);
+    const txt = '¿VOLVERÍA? ' + (i.volveria ? 'SÍ' : 'NO');
+    ctx.font = f(54);
+    const tw = ctx.measureText(txt).width;
+    caja(ctx, CX - tw / 2 - 34, y0 + 360, CX + tw / 2 + 34, y0 + 460, i.volveria ? VERDE : '#EB786E', 50, false);
+    ctx.fillStyle = VERDE_OSC; ctx.textBaseline = 'middle'; ctx.fillText(txt, CX, y0 + 412);
+    const pie = [i.bebida, i.precio, i.lugar].filter(Boolean).join(' · ');
+    const { px, ls } = ajustar(ctx, pie, 42, ZS.x1 - ZS.x0 - 80, 2);
+    ctx.fillStyle = '#46463c'; ctx.textBaseline = 'top'; ctx.font = f(px, 800);
+    ls.forEach((l, k) => ctx.fillText(l, CX, y0 + 505 + k * px * 1.15));
+  });
+}
+
+function etiquetaTomas(ctx: Ctx, t: number, ini: number) {
+  if (t - ini < 0.12) { ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.fillRect(0, 0, W, H); }
+  pop(ctx, t, ini, CX, 330, () => {
+    ctx.font = f(46);
+    const txt = 'TOMAS FALSAS 🙈';
+    const tw = ctx.measureText(txt).width;
+    caja(ctx, CX - tw / 2 - 30, 290, CX + tw / 2 + 30, 370, '#111', 40, false);
+    ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(txt, CX, 332);
+  });
+}
+
+// ------------------------------------------------------------------ subtítulos palabra a palabra
+export function grupos(ws: Word[]): Word[][] {
+  const out: Word[][] = [];
+  let cur: Word[] = [];
+  ws.forEach((w, i) => {
+    cur.push(w);
+    const car = cur.reduce((s, x) => s + x.w.length + 1, 0);
+    const hueco = i + 1 < ws.length ? ws[i + 1].a - w.b : 9;
+    if (cur.length >= 3 || car >= 15 || /[.,!?;:]$/.test(w.w) || hueco > 0.35) { out.push(cur); cur = []; }
+  });
+  if (cur.length) out.push(cur);
+  return out;
+}
+
+function subtitulos(ctx: Ctx, gs: Word[][], t: number, y: number) {
+  for (let gi = 0; gi < gs.length; gi++) {
+    const g = gs[gi];
+    const fin = Math.min(g[g.length - 1].b + 0.25, gs[gi + 1]?.[0].a ?? 1e9);
+    if (t < g[0].a || t >= fin) continue;
+    const act = g.findIndex((w, k) => t >= w.a && t < (g[k + 1]?.a ?? fin));
+    ctx.save();
+    ctx.textBaseline = 'middle'; ctx.textAlign = 'left'; ctx.lineJoin = 'round';
+    let px = 82;
+    const pal = g.map((w) => w.w.toUpperCase());
+    const medir = () => { ctx.font = f(px); return pal.reduce((s, w) => s + ctx.measureText(w + ' ').width, 0); };
+    while (medir() > ZS.x1 - ZS.x0 && px > 50) px -= 4;
+    let x = CX - medir() / 2;
+    pal.forEach((w, k) => {
+      const activa = k === act;
+      ctx.font = f(activa ? px * 1.1 : px);
+      ctx.lineWidth = 14; ctx.strokeStyle = '#000'; ctx.strokeText(w, x, y);
+      ctx.fillStyle = activa ? VERDE : '#fff'; ctx.fillText(w, x, y);
+      x += ctx.measureText(w + ' ').width;
+    });
+    ctx.restore();
+    return;
+  }
+}
+
+export function zonaSegura(ctx: Ctx) {
+  ctx.save();
+  ctx.fillStyle = 'rgba(255,0,80,.18)';
+  ctx.fillRect(0, 0, W, ZS.y0); ctx.fillRect(0, ZS.y1, W, H - ZS.y1);
+  ctx.fillRect(0, ZS.y0, ZS.x0, ZS.y1 - ZS.y0); ctx.fillRect(ZS.x1, ZS.y0, W - ZS.x1, ZS.y1 - ZS.y0);
+  ctx.restore();
+}
+
+/** Superposiciones (textos, tarjetas, subtítulos) para el instante t. */
+export function dibujarCapas(ctx: Ctx, p: Project, t: number, gs: Word[][]) {
+  const r = rangos(p.segments);
+  const en = (k: keyof typeof r) => { const x = r[k]; return x && t >= x[0] && t < x[1] ? x[0] : null; };
+  let ini: number | null;
+  if ((ini = en('gancho')) !== null) tarjetaGancho(ctx, p, t, ini);
+  if ((ini = en('lugar')) !== null) tarjetaLugar(ctx, p, t, ini);
+  if ((ini = en('ficha')) !== null) {
+    // solo los puntos de la ficha que tienen texto, repartidos a partes iguales
+    const items = [0, 1, 2].filter((k) => p.info[FICHA[k].k]);
+    if (items.length) {
+      const [a, b] = r.ficha!;
+      const j = Math.min(items.length - 1, Math.floor(((t - a) / (b - a)) * items.length));
+      tarjetaFicha(ctx, p, t, a + j * (b - a) / items.length, items[j]);
+    }
+  }
+  if ((ini = en('veredicto')) !== null) tarjetaVeredicto(ctx, p, t, ini);
+  if ((ini = en('tomas')) !== null) etiquetaTomas(ctx, t, ini);
+  if (p.subsOn && gs.length) {
+    const y = en('lugar') !== null ? 1190 : 1120;
+    subtitulos(ctx, gs, t, y);
+  }
+}
