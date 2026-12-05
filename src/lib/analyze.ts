@@ -1,14 +1,15 @@
-// Analiza cada clip: qué se ve (CLIP), calidad de imagen y si hay risas o voz.
-import { abrir, fotogramas, audioMono } from './media';
-import { clasificar, cargarClip, cargarRisas, risasYVoz, liberar, type Progreso } from './ai';
+// Analiza cada clip: qué se ve (CLIP), sus rasgos (tipo de matcha, comida, local), calidad de imagen y volumen.
+import { abrir, fotogramas, fotogramasClave, audioMono } from './media';
+import { clasificar, type Progreso } from './ai';
 import type { ClipInfo, FrameInfo, AudioWin } from '../types';
-import { caraEn, cargarCaras, liberarCaras } from './caras';
+import { caraEn } from './caras';
 
-function rasgos(c: HTMLCanvasElement | OffscreenCanvas, prev: Uint8ClampedArray | null) {
+function rasgosImagen(c: HTMLCanvasElement, prev: Uint8ClampedArray | null) {
   const ctx = c.getContext('2d', { willReadFrequently: true }) as CanvasRenderingContext2D;
   const { width: w, height: h } = c;
   const d = ctx.getImageData(0, 0, w, h).data;
   let lum = 0, green = 0, lap = 0, mot = 0, n = 0;
+  let gh = 0, gs = 0, gl = 0;
   const L = new Float32Array(w * h);
   for (let i = 0, p = 0; i < d.length; i += 4, p++) {
     const r = d[i], g = d[i + 1], b = d[i + 2];
@@ -17,7 +18,13 @@ function rasgos(c: HTMLCanvasElement | OffscreenCanvas, prev: Uint8ClampedArray 
     lum += l;
     // "verde matcha": tono entre amarillo-verdoso y verde, algo saturado
     const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
-    if (mx > 40 && g === mx && (mx - mn) / mx > 0.18 && g > b + 12) green++;
+    if (mx > 40 && g === mx && (mx - mn) / mx > 0.18 && g > b + 12) {
+      green++;
+      // HSL para describir el color del matcha
+      const dl = (mx - mn) / 255, ll = (mx + mn) / 510;
+      const hh = 60 * (((b - r) / Math.max(1, mx - mn)) + 2);
+      gh += hh; gs += dl / Math.max(1e-3, 1 - Math.abs(2 * ll - 1)); gl += ll;
+    }
     if (prev) mot += Math.abs(l - (0.299 * prev[i] + 0.587 * prev[i + 1] + 0.114 * prev[i + 2]));
     n++;
   }
@@ -30,52 +37,95 @@ function rasgos(c: HTMLCanvasElement | OffscreenCanvas, prev: Uint8ClampedArray 
     green: green / n,
     sharp: Math.min(1, lap / ((w * h) / 4) / 30),
     motion: prev ? Math.min(1, mot / n / 40) : 0,
+    hsl: green ? { h: gh / green, s: Math.min(1, gs / green), l: gl / green, n: green } : null,
     data: d,
   };
 }
 
-function miniatura(c: HTMLCanvasElement | OffscreenCanvas): string {
+function miniatura(c: HTMLCanvasElement): string {
   const t = document.createElement('canvas');
   t.width = 90; t.height = 160;
   const x = t.getContext('2d')!;
   const s = Math.max(90 / c.width, 160 / c.height);
-  x.drawImage(c as CanvasImageSource, (90 - c.width * s) / 2, (160 - c.height * s) / 2, c.width * s, c.height * s);
+  x.drawImage(c, (90 - c.width * s) / 2, (160 - c.height * s) / 2, c.width * s, c.height * s);
   return t.toDataURL('image/jpeg', 0.6);
+}
+
+/** De qué categoría del plano sale la evidencia para cada grupo de rasgos. */
+function pesoGrupo(g: string, f: FrameInfo): number {
+  const c = f.cats;
+  const producto = Math.max(c.matcha, c.vertido) * ((f.face ?? 0) > 0.45 ? 0.5 : 1);
+  switch (g) {
+    case 'temp': case 'tipo': case 'arte': case 'vaso': case 'color': return producto;
+    case 'prep': return Math.max(c.preparacion, c.vertido * 0.7);
+    case 'comida': return c.comida;
+    case 'local': return c.interior + c.arte * 0.5;
+    case 'fuera': return c.fachada;
+    default: return 0;
+  }
 }
 
 export async function analizarClip(id: string, name: string, blob: Blob, p?: Progreso): Promise<ClipInfo> {
   const a = await abrir(blob);
   const t0 = performance.now();
-  const n = Math.max(3, Math.min(12, Math.round(a.dur / 2)));
+  // 3–8 fotogramas: suficiente para saber qué sale, y la mitad que antes en clips largos
+  const n = Math.max(3, Math.min(8, Math.round(a.dur / 2.5)));
   const tiempos = Array.from({ length: n }, (_, i) => Math.min(a.dur - 0.05, (i + 0.5) * a.dur / n));
-  const frames: FrameInfo[] = [];
-  const copias: HTMLCanvasElement[] = [];
-  let prev: Uint8ClampedArray | null = null;
-  let thumb = '';
-  let i = 0;
-  for await (const wc of fotogramas(a, tiempos)) {
-    const t = tiempos[i++];
-    if (!wc) continue;
-    // el sink reutiliza sus lienzos: copiamos cada fotograma
-    const c = document.createElement('canvas');
-    c.width = wc.canvas.width; c.height = wc.canvas.height;
-    c.getContext('2d')!.drawImage(wc.canvas as CanvasImageSource, 0, 0);
-    const r = rasgos(c, prev);
-    prev = new Uint8ClampedArray(r.data);
-    copias.push(c);
-    frames.push({ t, sharp: r.sharp, bright: r.bright, motion: r.motion, green: r.green, face: await caraEn(c), cats: {} as FrameInfo['cats'] });
-    if (!thumb || i === Math.ceil(n / 2)) thumb = miniatura(c);
+  let lista = await fotogramasClave(a, tiempos);
+  if (!lista) {
+    lista = [];
+    let i = 0;
+    for await (const wc of fotogramas(a, tiempos)) {
+      const t = tiempos[i++];
+      if (!wc) continue;
+      // el sink reutiliza sus lienzos: copiamos cada fotograma
+      const c = document.createElement('canvas');
+      c.width = wc.canvas.width; c.height = wc.canvas.height;
+      c.getContext('2d')!.drawImage(wc.canvas as CanvasImageSource, 0, 0);
+      lista.push({ t, c });
+    }
   }
+  const frames: FrameInfo[] = [];
+  const hsl: ({ h: number; s: number; l: number; n: number } | null)[] = [];
+  let prev: Uint8ClampedArray | null = null;
+  for (const { t, c } of lista) {
+    const r = rasgosImagen(c, prev);
+    prev = new Uint8ClampedArray(r.data);
+    hsl.push(r.hsl);
+    frames.push({ t, sharp: r.sharp, bright: r.bright, motion: r.motion, green: r.green, face: await caraEn(c), cats: {} as FrameInfo['cats'] });
+  }
+  const mitad = lista[Math.floor(lista.length / 2)]?.c;
+  const thumb = mitad ? miniatura(mitad) : '';
   const t1 = performance.now();
   p?.(`${name}: reconociendo ${frames.length} planos`);
-  const cats = await clasificar(copias);
-  cats.forEach((c, k) => { frames[k].cats = c; });
+  const res = await clasificar(lista.map((x) => x.c));
+  res.forEach((r, k) => { frames[k].cats = r.cats; });
+
+  // rasgos del clip: media ponderada por lo que se ve en cada fotograma
+  const rasgos: Record<string, number> = {}, peso: Record<string, number> = {};
+  res.forEach((r, k) => {
+    for (const [g, ops] of Object.entries(r.rasgos)) {
+      const w = pesoGrupo(g, frames[k]);
+      if (w < 0.08) continue;
+      peso[g] = (peso[g] ?? 0) + w;
+      for (const [o, v] of Object.entries(ops)) rasgos[`${g}.${o}`] = (rasgos[`${g}.${o}`] ?? 0) + w * v;
+    }
+  });
+  for (const k of Object.keys(rasgos)) rasgos[k] /= peso[k.split('.')[0]];
+  // color del matcha: solo en planos de bebida
+  let verde: ClipInfo['verde'];
+  const vs = hsl.map((x, k) => (x && pesoGrupo('tipo', frames[k]) > 0.3 && frames[k].green > 0.02 ? x : null)).filter(Boolean) as NonNullable<ClipInfo['verde']>[];
+  if (vs.length) {
+    const tot = vs.reduce((s, x) => s + x.n, 0);
+    verde = { h: vs.reduce((s, x) => s + x.h * x.n, 0) / tot, s: vs.reduce((s, x) => s + x.s * x.n, 0) / tot, l: vs.reduce((s, x) => s + x.l * x.n, 0) / tot, n: vs.length };
+  }
   const t2 = performance.now();
+
+  // Audio: volumen por ventanas (para las tomas falsas automáticas, si no eliges tú la parte graciosa)
   const hayPersona = frames.some((f) => f.face > 0.3 || f.cats.persona > 0.3);
-  // Audio: volumen por ventanas y risas/voz en los picos
   const audio: AudioWin[] = [];
-  if (a.hasAudio) {
-    const sr = 16000;
+  if (a.hasAudio && hayPersona) {
+    const sr = 8000;
     const mono = await audioMono(a, 0, a.dur, sr);
     const win = 2;
     for (let t = 0; t + 0.5 < a.dur; t += win) {
@@ -84,36 +134,8 @@ export async function analizarClip(id: string, name: string, blob: Blob, p?: Pro
       for (const v of seg) s += v * v;
       audio.push({ t, dur: Math.min(win, a.dur - t), rms: Math.sqrt(s / Math.max(1, seg.length)), laugh: 0, speech: 0 });
     }
-    // solo las ventanas más fuertes (ahorra batería): máximo 8 por clip
-    // risas solo donde sales tú (para las tomas falsas): máximo 3 ventanas por clip
-    const fuertes = hayPersona ? [...audio].sort((x, y) => y.rms - x.rms).slice(0, 3).filter((w) => w.rms > 0.012) : [];
-    for (const w of fuertes) {
-      const ini = Math.max(0, w.t - 0.5), fin = Math.min(a.dur, w.t + w.dur + 0.5);
-      const r = await risasYVoz(mono.slice(Math.round(ini * sr), Math.round(fin * sr)));
-      w.laugh = r.laugh; w.speech = r.speech;
-    }
   }
   a.input.dispose?.();
   console.info(`[analisis] ${name}: ${a.dur.toFixed(1)}s, ${frames.length} fotogramas · decodificar ${(t1 - t0).toFixed(0)} ms · CLIP ${(t2 - t1).toFixed(0)} ms · audio ${(performance.now() - t2).toFixed(0)} ms`);
-  return { id, name, dur: a.dur, w: a.w, h: a.h, hasAudio: a.hasAudio, thumb, frames, audio };
-}
-
-export async function analizarTodo(
-  archivos: { id: string; name: string; blob: Blob }[], p: Progreso,
-): Promise<ClipInfo[]> {
-  await cargarClip(p);
-  await cargarRisas(p);
-  await cargarCaras();
-  const out: ClipInfo[] = [];
-  for (const [k, f] of archivos.entries()) {
-    p(`Analizando clip ${k + 1} de ${archivos.length}`, k / archivos.length);
-    try {
-      out.push(await analizarClip(f.id, f.name, f.blob, (m) => p(m, (k + 0.5) / archivos.length)));
-    } catch (e) {
-      console.warn('No se pudo analizar', f.name, e);
-    }
-  }
-  await liberar();
-  liberarCaras();
-  return out;
+  return { id, name, dur: a.dur, w: a.w, h: a.h, hasAudio: a.hasAudio, thumb, frames, audio, rasgos, peso, verde };
 }

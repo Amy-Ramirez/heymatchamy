@@ -107,3 +107,23 @@ textarea { resize: vertical; }
 .estado { background: var(--crema); color: #26461c; padding: 10px 12px; border-radius: 10px; font-size: 14px; }
 .aviso { background: #fff3cd; color: #6a5300; padding: 10px 12px; border-radius: 10px; font-size: 14px; }
 .resultado { width: 100%; max-height: 60dvh; border-radius: 12px; background: #000; }
+
+/* Nuevo: progreso, sugerencias, parte graciosa */
+.cab { position: relative; }
+.ajustes { position: absolute; right: 0; top: 12px; }
+.pendiente { color: #b5651d; font-weight: 600; }
+.auto { display: inline-block; font-size: 11px; font-weight: 600; color: #3f6b22; background: #e8f5d6; border-radius: 99px; padding: 1px 7px; margin-left: 4px; }
+@media (prefers-color-scheme: dark) { .auto { background: #2c3d1f; color: var(--matcha); } }
+.progreso .barra { margin: 4px 0 8px; }
+.galeria.peque { margin-top: 8px; }
+.galeria.peque img { width: 40px; height: 71px; border-width: 2px; }
+.graciosa img { width: 45px; height: 80px; object-fit: cover; border-radius: 8px; }
+.crece { flex: 1; }
+.btn.peque { padding: 10px; font-size: 14px; }
+.error { color: #b8433a; }
+.modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: flex; align-items: flex-end; justify-content: center; z-index: 50; }
+.modal-caja { background: var(--fondo); width: 100%; max-width: 560px; max-height: 94dvh; overflow-y: auto; border-radius: 20px 20px 0 0; padding: 16px 16px calc(env(safe-area-inset-bottom) + 16px); }
+.recorte { width: 100%; max-height: 42dvh; background: #000; border-radius: 12px; }
+.publicar .btn { padding: 16px 6px; font-size: 15px; }
+.btn.tiktok { background: #111; color: #fff; }
+.btn.insta { background: linear-gradient(45deg, #f58529, #dd2a7b, #8134af); color: #fff; }

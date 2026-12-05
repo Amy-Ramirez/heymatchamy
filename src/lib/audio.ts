@@ -1,7 +1,18 @@
 // Mezcla final de audio: sonido de los clips (bajo), tu voz, y el pitido de las tomas falsas.
-import type { Project } from '../types';
+import type { Musica, Project } from '../types';
 import { abrir, audioClip, type Abierto } from './media';
 import { duracionTotal, rangos } from './autoedit';
+import { generarMusica } from './musica';
+
+export const MUSICA0: Musica = { on: true, estilo: 'lofi', semilla: 1, vol: 1 };
+
+let memo: { k: string; b: AudioBuffer } | null = null;
+async function musicaPara(p: Project, dur: number): Promise<AudioBuffer> {
+  const m = p.musica ?? MUSICA0;
+  const k = `${m.estilo}-${m.semilla}-${Math.ceil(dur)}`;
+  if (memo?.k !== k) memo = { k, b: await generarMusica(Math.ceil(dur), m) };
+  return memo.b;
+}
 
 export const SR = 48000;
 
@@ -25,7 +36,7 @@ export function inicioVoz(buf: AudioBuffer): number {
 }
 
 export async function mezclar(
-  p: Project, blobs: Map<string, Blob>, voz: AudioBuffer | null,
+  p: Project, blobs: Map<string, Blob>, voz: AudioBuffer | null, propia: AudioBuffer | null = null,
 ): Promise<AudioBuffer> {
   const total = duracionTotal(p.segments);
   const off = new OfflineAudioContext(2, Math.ceil(total * SR) + 1, SR);
@@ -72,8 +83,45 @@ export async function mezclar(
     n.start(0, p.voz.offset, Math.max(0, finVoz));
   }
 
-  // pitido de las tomas falsas
   const r = rangos(p.segments);
+
+  // música de fondo, bajita; baja más mientras hablas y se corta en el pitido de las tomas falsas
+  const m = p.musica ?? MUSICA0;
+  const finMus = r.tomas ? r.tomas[0] : total;
+  if (m.on && finMus > 1) {
+    const buf = (m.propia && propia) ? propia : await musicaPara(p, finMus);
+    const n = off.createBufferSource();
+    n.buffer = buf;
+    n.loop = buf.duration < finMus;
+    const g = off.createGain();
+    const hayVoz = !!(voz && p.voz && p.palabras.length);
+    const alto = (hayVoz ? 0.2 : 0.3) * m.vol, bajo = 0.09 * m.vol;
+    g.gain.setValueAtTime(0, 0);
+    g.gain.linearRampToValueAtTime(alto, 0.4);
+    if (hayVoz) {
+      // tramos con voz (uniendo pausas cortas)
+      const tramos: [number, number][] = [];
+      for (const w of p.palabras) {
+        const a = Math.max(0.4, w.a - 0.12), b = w.b + 0.3;
+        const u = tramos[tramos.length - 1];
+        if (u && a <= u[1] + 0.35) u[1] = Math.max(u[1], b); else tramos.push([a, b]);
+      }
+      for (const [a, b] of tramos) {
+        if (a >= finMus - 0.5) break;
+        g.gain.setValueAtTime(alto, a);
+        g.gain.linearRampToValueAtTime(bajo, a + 0.12);
+        g.gain.setValueAtTime(bajo, Math.min(b, finMus - 0.5));
+        g.gain.linearRampToValueAtTime(alto, Math.min(b + 0.25, finMus - 0.45));
+      }
+    }
+    g.gain.setValueAtTime(alto, Math.max(0.5, finMus - 0.45));
+    g.gain.linearRampToValueAtTime(0, finMus);
+    n.connect(g).connect(off.destination);
+    n.start(0);
+    n.stop(finMus + 0.05);
+  }
+
+  // pitido de las tomas falsas
   if (r.tomas) {
     const o = off.createOscillator();
     o.frequency.value = 1000;

@@ -123,6 +123,28 @@ function tarjetaLugar(ctx: Ctx, p: Project, t: number, ini: number) {
     ctx.fillStyle = VERDE_OSC; ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.font = f(px);
     ls.forEach((l, k) => ctx.fillText(l, CX, y + k * px * 1.1));
     if (i.zona) { ctx.font = f(36, 700); ctx.fillStyle = '#5a5a50'; ctx.fillText(i.zona, CX, y + ls.length * px * 1.1 + 8); }
+    // el precio pronto y bien visible: es lo que más se comenta y se guarda
+    if (i.precio) {
+      const txt = '💸 ' + i.precio;
+      ctx.font = f(46);
+      const tw = ctx.measureText(txt).width;
+      const y2 = y + alto + 50;
+      caja(ctx, CX - tw / 2 - 30, y2, CX + tw / 2 + 30, y2 + 78, VERDE, 39);
+      ctx.fillStyle = VERDE_OSC; ctx.textBaseline = 'middle'; ctx.fillText(txt, CX, y2 + 41);
+    }
+  });
+}
+
+function tarjetaComida(ctx: Ctx, p: Project, t: number, ini: number) {
+  const c = p.info.comida;
+  if (!c) return;
+  pop(ctx, t, ini, CX, 360, () => {
+    const { px, ls } = ajustar(ctx, '🍰 ' + c.toUpperCase(), 64, ZS.x1 - ZS.x0 - 60, 2);
+    const alto = ls.length * px * 1.1;
+    const y = 320;
+    caja(ctx, ZS.x0 + 6, y - 30, ZS.x1 - 6, y + alto + 24, CREMA);
+    ctx.fillStyle = VERDE_OSC; ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.font = f(px);
+    ls.forEach((l, k) => ctx.fillText(l, CX, y + k * px * 1.1));
   });
 }
 
@@ -180,6 +202,12 @@ function tarjetaVeredicto(ctx: Ctx, p: Project, t: number, ini: number) {
     const { px, ls } = ajustar(ctx, pie, 42, ZS.x1 - ZS.x0 - 80, 2);
     ctx.fillStyle = '#46463c'; ctx.textBaseline = 'top'; ctx.font = f(px, 800);
     ls.forEach((l, k) => ctx.fillText(l, CX, y0 + 505 + k * px * 1.15));
+    // llamada a guardar (los guardados empujan el vídeo)
+    const cta = '📌 GUÁRDALO PARA TU PRÓXIMO PLAN';
+    ctx.font = f(34, 800);
+    const cw = ctx.measureText(cta).width;
+    caja(ctx, CX - cw / 2 - 26, y1 + 30, CX + cw / 2 + 26, y1 + 96, VERDE_OSC, 33, false);
+    ctx.fillStyle = CREMA; ctx.textBaseline = 'middle'; ctx.fillText(cta, CX, y1 + 64);
   });
 }
 
@@ -249,6 +277,7 @@ export function dibujarCapas(ctx: Ctx, p: Project, t: number, gs: Word[][]) {
   let ini: number | null;
   if ((ini = en('gancho')) !== null) tarjetaGancho(ctx, p, t, ini);
   if ((ini = en('lugar')) !== null) tarjetaLugar(ctx, p, t, ini);
+  if ((ini = en('comida')) !== null) tarjetaComida(ctx, p, t, ini);
   if ((ini = en('ficha')) !== null) {
     // solo los puntos de la ficha que tienen texto, repartidos a partes iguales
     const items = [0, 1, 2].filter((k) => p.info[FICHA[k].k]);

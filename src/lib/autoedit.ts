@@ -3,7 +3,7 @@ import type { Cat, ClipInfo, FrameInfo, Project, Segment, SectionId, Zoom } from
 
 export const uid = () => Math.random().toString(36).slice(2, 10);
 
-interface Hueco { section: SectionId; cats: Cat[]; dur: number; zoom: Zoom; speed?: number; movimiento?: 'bueno' | 'malo' }
+interface Hueco { section: SectionId; cats: Cat[]; dur: number; zoom: Zoom; speed?: number; movimiento?: 'bueno' | 'malo'; minimo?: number }
 
 // Plantilla: unos 23 s de review + ~3 s de tomas falsas. Un cambio cada 1–2,5 s.
 const PLANTILLA: Hueco[] = [
@@ -20,6 +20,9 @@ const PLANTILLA: Hueco[] = [
   { section: 'ficha', cats: ['matcha', 'vertido'], dur: 2.0, zoom: 'in' },
   { section: 'ficha', cats: ['matcha', 'persona'], dur: 2.0, zoom: 'golpe' },
   { section: 'ficha', cats: ['matcha', 'vertido'], dur: 2.0, zoom: 'out' },
+  // extra: la comida solo entra si de verdad hay planos de comida, y como mucho ~3 s (ESTILO.md)
+  { section: 'comida', cats: ['comida'], dur: 1.5, zoom: 'in', minimo: 0.22 },
+  { section: 'comida', cats: ['comida'], dur: 1.3, zoom: 'golpe', minimo: 0.22 },
   { section: 'veredicto', cats: ['persona', 'matcha'], dur: 2.8, zoom: 'out' },
 ];
 export const DUR_TOMAS = 3.2;
@@ -115,6 +118,11 @@ export function candidatasTomas(clips: ClipInfo[]): Project['tomasCands'] {
 }
 
 export function segTomas(p: Project): Segment | null {
+  // la parte graciosa que has elegido tú manda
+  const g = p.graciosa;
+  if (g && p.clips.some((c) => c.id === g.clipId)) {
+    return { id: uid(), clipId: g.clipId, section: 'tomas', start: g.start, dur: g.dur, speed: 1, zoom: 'fijo', focus: [0.5, 0.45], crop: 1, bw: true, clipVol: 1 };
+  }
   const t = p.tomasCands[p.tomasIdx % Math.max(1, p.tomasCands.length)];
   if (!t) return null;
   return { id: uid(), clipId: t.clipId, section: 'tomas', start: t.start, dur: t.dur, speed: 1, zoom: 'fijo', focus: [0.5, 0.45], crop: 1, bw: true, clipVol: 1 };
@@ -122,13 +130,15 @@ export function segTomas(p: Project): Segment | null {
 
 export function montar(p: Project): Segment[] {
   const usado: Usado = new Map();
-  const tomas = p.tomasCands[p.tomasIdx];
+  const tomas = p.graciosa ?? p.tomasCands[p.tomasIdx];
   if (tomas) usado.set(tomas.clipId, [[tomas.start, tomas.start + tomas.dur]]);
+  const clips = p.clips.filter((c) => !c.soloGraciosa);
   const segs: Segment[] = [];
   for (const h of PLANTILLA) {
     const speed = h.speed ?? 1;
-    let v = mejoresVentanas(p.clips, h.cats, h.dur * speed, usado, h.movimiento)[0];
-    if (!v) v = mejoresVentanas(p.clips, ['matcha', 'persona', 'interior'], h.dur * speed, usado)[0];
+    let v = mejoresVentanas(clips, h.cats, h.dur * speed, usado, h.movimiento)[0];
+    if (h.minimo !== undefined) { if (!v || v.score < h.minimo) continue; }
+    else if (!v) v = mejoresVentanas(clips, ['matcha', 'persona', 'interior'], h.dur * speed, usado)[0];
     if (!v) continue;
     const disp = v.clip.dur - v.start;
     const sp = Math.max(0.5, Math.min(speed, disp / h.dur));
@@ -137,7 +147,8 @@ export function montar(p: Project): Segment[] {
     const focus: [number, number] = h.cats[0] === 'persona' ? [0.5, 0.35] : [0.5, f && f.green > 0.05 ? 0.55 : 0.5];
     segs.push({
       id: uid(), clipId: v.clip.id, section: h.section, start: v.start, dur: h.dur, speed: sp, zoom: h.zoom,
-      focus, crop: h.section === 'ficha' ? 1.15 : 1, bw: false, clipVol: 0.15,
+      // en la preparación se oye un poco más el sonido real (batidor, vertido): el "ASMR" engancha
+      focus, crop: h.section === 'ficha' ? 1.15 : 1, bw: false, clipVol: h.section === 'preparacion' && sp > 0.95 ? 0.4 : 0.15,
     });
     const u = usado.get(v.clip.id) ?? [];
     u.push([v.start, v.start + h.dur * sp]);
@@ -203,8 +214,8 @@ export function ajustarSecciones(p: Project, durs: Partial<Record<SectionId, num
         usado.set(x.clipId, u);
       }
       const mitad = s.dur / 2;
-      const cats: Cat[] = sec === 'sorbo' || sec === 'veredicto' ? ['persona', 'matcha'] : sec === 'lugar' ? ['fachada', 'interior'] : ['matcha', 'preparacion', 'interior'];
-      const v = mejoresVentanas(p.clips, cats, mitad, usado)[0];
+      const cats: Cat[] = sec === 'sorbo' || sec === 'veredicto' ? ['persona', 'matcha'] : sec === 'lugar' ? ['fachada', 'interior'] : sec === 'comida' ? ['comida', 'matcha'] : ['matcha', 'preparacion', 'interior'];
+      const v = mejoresVentanas(p.clips.filter((c) => !c.soloGraciosa), cats, mitad, usado)[0];
       if (!v) continue;
       s.dur = mitad;
       const nuevo: Segment = { ...s, id: uid(), clipId: v.clip.id, start: v.start, dur: mitad, speed: Math.min(1, (v.clip.dur - v.start) / mitad), zoom: s.zoom === 'golpe' ? 'in' : 'golpe' };

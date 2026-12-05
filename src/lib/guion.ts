@@ -1,32 +1,35 @@
 // Guion de voz en off y sincronización de la voz con las secciones del vídeo.
 import type { Info, Project, SectionId, Word } from '../types';
+import { ajustes } from './ajustes';
 
-export const ORDEN_VOZ: SectionId[] = ['gancho', 'lugar', 'ambiente', 'preparacion', 'sorbo', 'ficha', 'veredicto'];
+export const ORDEN_VOZ: SectionId[] = ['gancho', 'lugar', 'ambiente', 'preparacion', 'sorbo', 'ficha', 'comida', 'veredicto'];
 
-export function guionPorDefecto(i: Info): Partial<Record<SectionId, string>> {
+export function guionPorDefecto(i: Info, frases: Partial<Record<SectionId, string>> = {}): Partial<Record<SectionId, string>> {
   const nota = i.nota ? i.nota.replace('/10', ' sobre diez').replace(',', ' coma ') : '';
   return {
     gancho: i.gancho || `¿Merece la pena ${i.lugar}?`,
     lugar: `Hoy vengo a ${i.lugar || 'esta cafetería'}${i.zona ? `, en ${i.zona}` : ''}.`,
-    ambiente: i.destacado ? i.destacado.split(/(?<=[.!?])\s/)[0] : 'Mirad qué sitio.',
-    preparacion: 'Y mirad cómo lo preparan.',
-    sorbo: `Me pedí el ${i.bebida || 'matcha'}${i.precio ? `, ${i.precio.replace('€', ' euros')}` : ''}.`,
+    ambiente: frases.ambiente || (i.destacado ? i.destacado.split(/(?<=[.!?])\s/)[0] : 'Mirad qué sitio.'),
+    preparacion: frases.preparacion || 'Y mirad cómo lo preparan.',
+    sorbo: `Me pedí ${i.bebida ? 'un ' + minus(i.bebida) : 'el matcha'}${i.precio ? `, ${i.precio.replace('€', ' euros')}` : ''}.`,
+    comida: frases.comida || (i.comida ? `Y para acompañar, ${i.comida.charAt(0).toLowerCase() + i.comida.slice(1)}.` : ''),
     ficha: [i.color && `De color, ${i.color.toLowerCase()}.`, i.textura && `De textura, ${i.textura.toLowerCase()}.`, i.sabor && `Y de sabor, ${i.sabor.toLowerCase()}.`].filter(Boolean).join(' '),
     veredicto: `${nota ? `Le doy un ${nota}` : 'Mi veredicto'}${i.volveria ? ', y volvería seguro' : ', pero no volvería'}. ¿Cuál pruebo ahora?`,
   };
 }
 
-/** Ideas de gancho a partir de los datos (máx. 7 palabras). */
-export function ideasGancho(i: Info): string[] {
+/** Ideas de gancho a partir de los datos y de lo que se ve en los vídeos (máx. 7 palabras). */
+export function ideasGancho(i: Info, deVideos: string[] = []): string[] {
   const b = i.bebida || 'matcha';
   const out = [
+    ...deVideos,
     i.precio && `¿${i.precio} por un ${b.toLowerCase()}?`,
     i.lugar && `${i.lugar}: ¿merece la pena?`,
     `El ${b.toLowerCase()} que no sabías que necesitabas`,
     i.nota && `Le doy un ${i.nota} a este matcha`,
     /pes|gram|precis/i.test(i.destacado) && 'Aquí te pesan el matcha al gramo',
     /arte|galer|cuadro/i.test(i.destacado) && 'Una galería de arte… que sirve matcha',
-    /foto|instagram/i.test(i.destacado) && 'La cafetería más instagrameable de Madrid',
+    /foto|instagram/i.test(i.destacado) && `La cafetería más instagrameable de ${ajustes().ciudad}`,
   ].filter(Boolean) as string[];
   return [...new Set(out)];
 }
@@ -140,9 +143,32 @@ export function duracionesDesdeVoz(p: Project, inicios: Partial<Record<SectionId
   return durs;
 }
 
-export function textoPublicacion(i: Info) {
-  const l1 = `${i.lugar}${i.zona ? ` (${i.zona})` : ''}: ${i.bebida || 'matcha'}${i.precio ? ` por ${i.precio}` : ''}${i.nota ? ` · ${i.nota}` : ''} 🍵`;
-  const l2 = [i.color, i.textura, i.sabor].filter(Boolean).join(', ');
-  const tags = ['#matchamadrid', '#matchalatte', '#cafeteriasmadrid', '#planesmadrid', i.lugar ? '#' + norm(i.lugar) : '#matcha'];
-  return `${l1}\n\n${l2 ? l2.charAt(0).toUpperCase() + l2.slice(1) + '. ' : ''}${i.volveria ? 'Volvería seguro.' : 'No volvería.'}${i.destacado ? `\n${i.destacado}` : ''}\n\n${i.serie ? i.serie + '. ' : ''}¿Cuál pruebo ahora? 👇\n\n${tags.join(' ')}`;
+export type Red = 'tiktok' | 'instagram';
+
+/** Hashtags por defecto: tus fijos + ciudad + cafetería. TikTok funciona como buscador; Instagram admite pocos. */
+export function hashtags(i: Info, red: Red): string {
+  const a = ajustes();
+  const c = norm(a.ciudad);
+  const fijos = (red === 'tiktok' ? a.hashtagsTikTok : a.hashtagsInsta).split(/\s+/).filter(Boolean);
+  const extra = [
+    `#matcha${c}`, `#cafeterias${c}`, i.lugar && '#' + norm(i.lugar), red === 'tiktok' && `#planes${c}`,
+    red === 'tiktok' && (i.comida ? '#brunch' + c : '#matchatok'),
+  ].filter(Boolean) as string[];
+  const todos = [...new Set([...fijos, ...extra])];
+  return todos.slice(0, red === 'instagram' ? 5 : 8).join(' ');
+}
+
+export function textoPublicacion(i: Info, red: Red = 'tiktok') {
+  const ciudad = ajustes().ciudad;
+  const l1 = `${i.lugar || 'Esta cafetería'}${i.zona ? ` (${i.zona}, ${ciudad})` : ` (${ciudad})`}: ${i.bebida || 'matcha'}${i.precio ? ` por ${i.precio}` : ''}${i.nota ? ` · ${i.nota}` : ''} 🍵`;
+  const l2 = [i.color, i.textura, i.sabor].filter(Boolean).map((x, k) => (k ? minus(x!) : x)).join(', ');
+  const comida = i.comida ? `\n🍰 ${i.comida}` : '';
+  const ubic = red === 'instagram' && i.lugar ? `\n📍 ${i.lugar}${i.zona ? ', ' + i.zona : ''}` : '';
+  const cta = red === 'tiktok' ? '¿Cuál pruebo ahora? 👇 Guárdalo para tu próximo plan 📌' : '¿Cuál pruebo ahora? 👇 Guárdalo para tu próximo plan y compártelo con quien vendrías 📌';
+  return `${l1}\n\n${l2 ? l2.charAt(0).toUpperCase() + l2.slice(1) + '. ' : ''}${i.volveria ? 'Volvería seguro.' : 'No volvería.'}${i.destacado ? `\n${i.destacado}` : ''}${comida}${ubic}\n\n${i.serie ? i.serie + '. ' : ''}${cta}\n\n${hashtags(i, red)}`;
+}
+
+/** Primera letra en minúscula (salvo siglas o nombres como "Strawberry"). */
+function minus(t: string) {
+  return /^[A-ZÁÉÍÓÚÑ][a-záéíóúñ]/.test(t) && !/^(Strawberry|Matcha tonic)/.test(t) ? t.charAt(0).toLowerCase() + t.slice(1) : t;
 }

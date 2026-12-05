@@ -3,7 +3,7 @@ export type Cat =
   | 'carta' | 'comida' | 'persona' | 'arte' | 'nada';
 
 export type SectionId =
-  | 'gancho' | 'lugar' | 'ambiente' | 'preparacion' | 'sorbo' | 'ficha' | 'veredicto' | 'tomas';
+  | 'gancho' | 'lugar' | 'ambiente' | 'preparacion' | 'sorbo' | 'comida' | 'ficha' | 'veredicto' | 'tomas';
 
 export const SECCIONES: { id: SectionId; nombre: string; color: string }[] = [
   { id: 'gancho', nombre: 'Gancho', color: '#e85d75' },
@@ -12,6 +12,7 @@ export const SECCIONES: { id: SectionId; nombre: string; color: string }[] = [
   { id: 'preparacion', nombre: 'Preparación', color: '#57b36a' },
   { id: 'sorbo', nombre: 'Sorbo', color: '#2f9e8f' },
   { id: 'ficha', nombre: 'Ficha', color: '#3d7dd8' },
+  { id: 'comida', nombre: 'Comida', color: '#d9773c' },
   { id: 'veredicto', nombre: 'Veredicto', color: '#7b5cd6' },
   { id: 'tomas', nombre: 'Tomas falsas', color: '#666' },
 ];
@@ -38,6 +39,14 @@ export interface ClipInfo {
   thumb: string;       // dataURL pequeño
   frames: FrameInfo[];
   audio: AudioWin[];
+  /** Rasgos de lo que se ve (tipo de matcha, comida, estilo del local…), 0..1. */
+  rasgos?: Record<string, number>;
+  /** Cuánta evidencia hay para cada grupo de rasgos (bebida, comida, local…). */
+  peso?: Record<string, number>;
+  /** Color medio del matcha en los planos de bebida (HSL). */
+  verde?: { h: number; s: number; l: number; n: number };
+  /** Solo se usa para la parte graciosa: no entra en el resto del montaje. */
+  soloGraciosa?: boolean;
 }
 
 export type Zoom = 'in' | 'out' | 'golpe' | 'fijo';
@@ -74,6 +83,7 @@ export interface Info {
   nota: string;        // "9/10"
   volveria: boolean;
   destacado: string;   // lo que más le gustó (texto libre)
+  comida?: string;     // qué comiste (vacío si nada)
 }
 
 export interface Project {
@@ -89,5 +99,31 @@ export interface Project {
   subsOn: boolean;
   tomasIdx: number;      // qué candidata de tomas falsas se usa
   tomasCands: { clipId: string; start: number; dur: number; score: number }[];
+  /** true cuando el vídeo ya está montado y se puede abrir en el editor. */
   analizado: boolean;
+  /** Vídeos ya guardados en el móvil que faltan por analizar (permite reanudar). */
+  pendientes?: { id: string; name: string; soloGraciosa?: boolean }[];
+  /** Vídeos que no se pudieron leer. */
+  fallidos?: string[];
+  /** La parte graciosa que eliges tú (va al final, tras el pitido, en blanco y negro). */
+  graciosa?: { clipId: string; start: number; dur: number };
+  /** Última sugerencia automática de cada texto: si no la has cambiado, se puede mejorar sola. */
+  auto?: Partial<Record<keyof Info, string>>;
+  /** Frases del guion propuestas a partir de los vídeos (ambiente, preparación, comida). */
+  frases?: Partial<Record<SectionId, string>>;
+  /** Ideas de gancho personalizadas. */
+  ganchos?: string[];
+  musica?: Musica;
+  /** Textos de publicación que has retocado (si no, se generan solos). */
+  textos?: { tiktok?: string; instagram?: string };
+  editado?: number;      // última vez que cambiaste algo en el editor
+  finalCreado?: number;  // cuándo se creó el MP4 final guardado
+}
+
+export interface Musica {
+  on: boolean;
+  estilo: 'lofi' | 'bossa' | 'chill';
+  semilla: number;
+  vol: number;      // 0..2 (1 = volumen por defecto, ya bajito)
+  propia?: string;  // nombre del archivo si subiste tu música
 }

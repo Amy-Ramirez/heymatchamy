@@ -33,9 +33,30 @@ export const cargarProyecto = (id: string) => tx<Project | undefined>('proyectos
 export const listarProyectos = () => tx<Project[]>('proyectos', 'readonly', (s) => s.getAll());
 export const borrarProyecto = async (p: Project) => {
   await tx('proyectos', 'readwrite', (s) => s.delete(p.id));
-  for (const c of p.clips) await tx('archivos', 'readwrite', (s) => s.delete(`${p.id}/${c.id}`));
-  await tx('archivos', 'readwrite', (s) => s.delete(`${p.id}/voz`));
+  for (const k of await clavesDe(p.id)) await borrarArchivo(k);
 };
+
+/** Todas las claves de archivos guardados de un proyecto (vídeos, voz, música, vídeo final). */
+export const clavesDe = async (id: string) =>
+  (await tx<IDBValidKey[]>('archivos', 'readonly', (s) => s.getAllKeys(IDBKeyRange.bound(`${id}/`, `${id}/\uffff`)))).map(String);
+
+/**
+ * Guarda cambios de un proyecto sin pisar lo que otra parte de la app haya guardado a la vez
+ * (el análisis en segundo plano y la pantalla escriben en el mismo proyecto).
+ */
+let cola: Promise<unknown> = Promise.resolve();
+export function actualizarProyecto(id: string, fn: (p: Project) => void): Promise<Project | undefined> {
+  const r = cola.then(async () => {
+    const p = await cargarProyecto(id);
+    if (!p) return undefined;
+    fn(p);
+    await guardarProyecto(p);
+    return p;
+  });
+  cola = r.catch(() => {});
+  return r;
+}
 
 export const guardarArchivo = (clave: string, b: Blob) => tx('archivos', 'readwrite', (s) => s.put(b, clave));
 export const cargarArchivo = (clave: string) => tx<Blob | undefined>('archivos', 'readonly', (s) => s.get(clave));
+export const borrarArchivo = (clave: string) => tx('archivos', 'readwrite', (s) => s.delete(clave));

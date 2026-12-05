@@ -27,16 +27,19 @@ export class Player {
     canvas.width = W / 2; canvas.height = H / 2;
     this.ctx = canvas.getContext('2d')!;
     this.p = p;
-    for (const [id, b] of blobs) {
-      const url = URL.createObjectURL(b);
-      const v = document.createElement('video');
-      v.src = url; v.muted = true; v.playsInline = true; v.preload = 'auto';
-      v.setAttribute('playsinline', '');
-      v.addEventListener('seeked', () => { if (!this.playing) this.dibujar(); });
-      v.addEventListener('loadeddata', () => { if (!this.playing) this.dibujar(); });
-      this.videos.set(id, v); this.urls.set(id, url);
-    }
+    for (const [id, b] of blobs) this.anadirVideo(id, b);
     this.setProject(p);
+  }
+
+  anadirVideo(id: string, b: Blob) {
+    if (this.videos.has(id)) return;
+    const url = URL.createObjectURL(b);
+    const v = document.createElement('video');
+    v.src = url; v.muted = true; v.playsInline = true; v.preload = 'auto';
+    v.setAttribute('playsinline', '');
+    v.addEventListener('seeked', () => { if (!this.playing) this.dibujar(); });
+    v.addEventListener('loadeddata', () => { if (!this.playing) this.dibujar(); });
+    this.videos.set(id, v); this.urls.set(id, url);
   }
 
   setProject(p: Project) {

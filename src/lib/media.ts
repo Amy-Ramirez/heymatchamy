@@ -1,5 +1,5 @@
 // Lectura de vídeos con Mediabunny (decodifica fotograma a fotograma en el móvil).
-import { Input, BlobSource, ALL_FORMATS, CanvasSink, AudioBufferSink } from 'mediabunny';
+import { Input, BlobSource, ALL_FORMATS, CanvasSink, AudioBufferSink, EncodedPacketSink, type EncodedPacket } from 'mediabunny';
 
 export interface Abierto {
   input: Input;
@@ -25,6 +25,60 @@ export async function abrir(blob: Blob): Promise<Abierto> {
 export async function* fotogramas(a: Abierto, tiempos: number[], ancho = 224) {
   const sink = new CanvasSink(a.video, { width: ancho, poolSize: 2 });
   for await (const c of sink.canvasesAtTimestamps(tiempos)) yield c;
+}
+
+/**
+ * Rápido: decodifica solo los fotogramas clave más cercanos a los instantes pedidos.
+ * Un vídeo del iPhone tiene uno cada ~1 s; ir a un instante cualquiera obliga a decodificar
+ * todos los anteriores hasta el clave, así que esto es 10–30 veces más rápido.
+ * Devuelve null si el navegador no puede (entonces se usa el método normal).
+ */
+export async function fotogramasClave(a: Abierto, tiempos: number[], ancho = 224): Promise<{ t: number; c: HTMLCanvasElement }[] | null> {
+  try {
+    if (typeof VideoDecoder === 'undefined') return null;
+    const cfg = await a.video.getDecoderConfig();
+    if (!cfg || !(await VideoDecoder.isConfigSupported(cfg)).supported) return null;
+    const sink = new EncodedPacketSink(a.video);
+    const paquetes: EncodedPacket[] = [];
+    const vistos = new Set<number>();
+    for (const t of tiempos) {
+      const p = (await sink.getKeyPacket(t, { verifyKeyPackets: true })) ?? (await sink.getFirstPacket());
+      if (p && !vistos.has(p.timestamp)) { vistos.add(p.timestamp); paquetes.push(p); }
+    }
+    // muy pocos fotogramas clave (algunos vídeos solo tienen uno): mejor el método normal
+    if (paquetes.length < Math.min(3, tiempos.length)) return null;
+    let ultimo: VideoFrame | null = null;
+    let fallo: unknown = null;
+    const dec = new VideoDecoder({ output: (f) => { ultimo?.close(); ultimo = f; }, error: (e) => { fallo = e; } });
+    dec.configure(cfg);
+    const out: { t: number; c: HTMLCanvasElement }[] = [];
+    const rot = a.video.rotation;
+    const gira = rot === 90 || rot === 270;
+    for (const p of paquetes) {
+      dec.decode(p.toEncodedVideoChunk());
+      await dec.flush();
+      if (fallo) throw fallo;
+      const f = ultimo as VideoFrame | null;
+      ultimo = null;
+      if (!f) continue;
+      const fw = f.displayWidth, fh = f.displayHeight;
+      const dw = gira ? fh : fw, dh = gira ? fw : fh;
+      const c = document.createElement('canvas');
+      c.width = ancho; c.height = Math.max(1, Math.round(ancho * dh / dw));
+      const x = c.getContext('2d', { willReadFrequently: true })!;
+      x.translate(c.width / 2, c.height / 2);
+      x.rotate((rot * Math.PI) / 180);
+      const w = gira ? c.height : c.width, h = gira ? c.width : c.height;
+      x.drawImage(f, -w / 2, -h / 2, w, h);
+      f.close();
+      out.push({ t: p.timestamp, c });
+    }
+    dec.close();
+    return out.length ? out : null;
+  } catch (e) {
+    console.warn('[analisis] fotogramas clave no disponibles, uso el método normal', e);
+    return null;
+  }
 }
 
 /** Sonido del clip entre a y b, mezclado a mono y remuestreado. */

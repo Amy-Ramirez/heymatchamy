@@ -4,6 +4,7 @@ import {
   type ProgressInfo,
 } from '@huggingface/transformers';
 import textEmb from './clip-text.json';
+import rasgosEmb from './clip-rasgos.json';
 import type { Cat, Word } from '../types';
 
 env.allowLocalModels = false;
@@ -58,8 +59,23 @@ export async function cargarClip(p?: Progreso) {
 
 const CATS = Object.keys(textEmb) as Cat[];
 
-/** Probabilidad de cada categoría para varios fotogramas a la vez (por lotes, más rápido). */
-export async function clasificar(canvases: (HTMLCanvasElement | OffscreenCanvas)[]): Promise<Record<Cat, number>[]> {
+type Rasgos = Record<string, Record<string, number>>;
+const RASGOS = rasgosEmb as unknown as Record<string, Record<string, number[][]>>;
+
+function softmax(logits: number[]) {
+  const m = Math.max(...logits);
+  const ex = logits.map((l) => Math.exp(l - m));
+  const z = ex.reduce((a, b) => a + b, 0);
+  return ex.map((e) => e / z);
+}
+const sim = (embs: number[][], v: number[]) => Math.max(...embs.map((e) => e.reduce((s, x, i) => s + x * v[i], 0))) * 100;
+
+/**
+ * Qué hay en cada fotograma (categorías del plano) y sus rasgos (tipo de matcha, comida,
+ * estilo del local…), todo de una pasada de CLIP por lotes.
+ */
+export async function clasificar(canvases: (HTMLCanvasElement | OffscreenCanvas)[]): Promise<{ cats: Record<Cat, number>; rasgos: Rasgos }[]> {
+  if (!canvases.length) return [];
   const { proc, model } = await cargarClip();
   const imgs = canvases.map((c) => RawImage.fromCanvas(c));
   const inputs = await proc(imgs);
@@ -67,41 +83,19 @@ export async function clasificar(canvases: (HTMLCanvasElement | OffscreenCanvas)
   const d = image_embeds.dims[1];
   const data = image_embeds.data as Float32Array;
   return canvases.map((_, k) => {
-    const v = Array.from(data.subarray(k * d, (k + 1) * d), Number);
-    const n = Math.hypot(...v);
-    const logits: number[] = CATS.map((c) => {
-      const sims = (textEmb as Record<string, number[][]>)[c].map((e) => e.reduce((s, x, i) => s + x * v[i] / n, 0));
-      return Math.max(...sims) * 100;
-    });
-    const m = Math.max(...logits);
-    const ex = logits.map((l) => Math.exp(l - m));
-    const z = ex.reduce((a, b) => a + b, 0);
-    return Object.fromEntries(CATS.map((c, i) => [c, ex[i] / z])) as Record<Cat, number>;
+    const raw = Array.from(data.subarray(k * d, (k + 1) * d), Number);
+    const n = Math.hypot(...raw);
+    const v = raw.map((x) => x / n);
+    const ps = softmax(CATS.map((c) => sim((textEmb as Record<string, number[][]>)[c], v)));
+    const cats = Object.fromEntries(CATS.map((c, i) => [c, ps[i]])) as Record<Cat, number>;
+    const rasgos: Rasgos = {};
+    for (const [g, ops] of Object.entries(RASGOS)) {
+      const nombres = Object.keys(ops);
+      const pr = softmax(nombres.map((o) => sim(ops[o], v)));
+      rasgos[g] = Object.fromEntries(nombres.map((o, i) => [o, pr[i]]));
+    }
+    return { cats, rasgos };
   });
-}
-
-// ------------------------------------------------------------------ AST: risas y voz en el audio
-let ast: any = null;
-export async function cargarRisas(p?: Progreso) {
-  if (!ast) {
-    const cb = cbDescarga('el detector de risas', p);
-    const M = 'Xenova/ast-finetuned-audioset-10-10-0.4593';
-    try { ast = await pipeline('audio-classification', M, { ...(await opciones()), progress_callback: cb }); }
-    catch { ast = await pipeline('audio-classification', M, { device: 'wasm', dtype: 'q8', progress_callback: cb }); }
-  }
-  return ast;
-}
-
-/** Devuelve {laugh, speech} para un trozo de audio mono a 16 kHz. */
-export async function risasYVoz(audio: Float32Array): Promise<{ laugh: number; speech: number }> {
-  const clf = await cargarRisas();
-  const out: { label: string; score: number }[] = await clf(audio, { top_k: 40 });
-  let laugh = 0, speech = 0;
-  for (const { label, score } of out) {
-    if (/laugh|giggle|chuckle|snicker|belly/i.test(label)) laugh += score;
-    if (/^speech$|conversation|narration|female speech|male speech/i.test(label)) speech += score;
-  }
-  return { laugh: Math.min(1, laugh), speech: Math.min(1, speech) };
 }
 
 // ------------------------------------------------------------------ Whisper: subtítulos palabra a palabra
@@ -129,6 +123,5 @@ export async function transcribir(audio16k: Float32Array, p?: Progreso): Promise
 /** Libera memoria (importante en iPhone). */
 export async function liberar() {
   try { await clip?.model?.dispose?.(); } catch { /* */ }
-  try { await ast?.dispose?.(); } catch { /* */ }
-  clip = null; ast = null;
+  clip = null;
 }
