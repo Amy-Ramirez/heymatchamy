@@ -22,6 +22,7 @@ const INFO0 = (n: number): Info => ({
 
 export function App() {
   const [pant, setPant] = useState<Pantalla>({ k: 'inicio' });
+  document.body.dataset.pantalla = pant.k; // para actualizar la app solo desde el inicio
   if (pant.k === 'inicio') return <Inicio abrir={(p) => setPant(p.analizado ? { k: 'editor', id: p.id } : { k: 'nuevo', id: p.id })} nuevo={() => setPant({ k: 'nuevo' })} ajustes={() => setPant({ k: 'ajustes' })} />;
   if (pant.k === 'ajustes') return <PantAjustes volver={() => setPant({ k: 'inicio' })} />;
   if (pant.k === 'nuevo') return <Nuevo id={pant.id} volver={() => setPant({ k: 'inicio' })} montar={(id) => setPant({ k: 'montando', id })} />;
@@ -59,7 +60,7 @@ function Inicio({ abrir, nuevo, ajustes: irAjustes }: { abrir: (p: Project) => v
           );
         })}
       </div>
-      <p class="pie">Tus vídeos se quedan en este móvil. Nada se sube a internet.</p>
+      <p class="pie">Tus vídeos se quedan en este móvil. Nada se sube a internet.<br />Versión del {__VERSION__}</p>
     </div>
   );
 }
@@ -190,7 +191,7 @@ function Nuevo({ id, volver, montar: irMontar }: { id?: string; volver: () => vo
   }
 
   const analizados = p?.clips.filter((c) => !c.soloGraciosa) ?? [];
-  const total = (p?.clips.length ?? 0) + (p?.pendientes?.length ?? 0) + (est?.guardando ?? 0);
+  const total = (p?.clips.length ?? 0) + (p?.fallidos?.length ?? 0) + (p?.pendientes?.length ?? 0);
   const hechos = (p?.clips.length ?? 0) + (p?.fallidos?.length ?? 0);
   const trabajando = !!pid && (est?.activo || hechos < total);
   const auto = (k: keyof Info) => !!info[k] && autoRef.current?.[k] === info[k];
@@ -211,7 +212,7 @@ function Nuevo({ id, volver, montar: irMontar }: { id?: string; volver: () => vo
       {pid && total > 0 && (
         <div class="tarjeta progreso">
           <div class="barra"><div style={{ width: `${Math.round((hechos / Math.max(1, total)) * 100)}%` }} /></div>
-          <small class="suave">{trabajando ? (est?.msg || 'Preparando…') : `✅ ${analizados.length} vídeos analizados`}{p?.fallidos?.length ? ` · ${p.fallidos.length} no se pudieron leer` : ''}</small>
+          <small class="suave">{trabajando ? (est?.msg || 'Preparando…') : `✅ ${analizados.length} vídeos analizados`}{p?.fallidos?.length ? ` · ${p.fallidos.length} no se pudieron leer (vuelve a añadirlos)` : ''}</small>
           {analizados.length > 0 && <div class="galeria peque">{analizados.map((c) => <img src={c.thumb} title={c.name} />)}</div>}
         </div>
       )}

@@ -102,7 +102,8 @@ export interface Project {
   /** true cuando el vídeo ya está montado y se puede abrir en el editor. */
   analizado: boolean;
   /** Vídeos ya guardados en el móvil que faltan por analizar (permite reanudar). */
-  pendientes?: { id: string; name: string; soloGraciosa?: boolean }[];
+  /** copiando: aún se está guardando en la app (si la app se cierra antes, ese vídeo se perdió). */
+  pendientes?: { id: string; name: string; soloGraciosa?: boolean; copiando?: boolean }[];
   /** Vídeos que no se pudieron leer. */
   fallidos?: string[];
   /** La parte graciosa que eliges tú (va al final, tras el pitido, en blanco y negro). */

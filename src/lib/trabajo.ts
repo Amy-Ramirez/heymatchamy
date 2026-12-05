@@ -59,17 +59,19 @@ export function anadirVideos(pid: string, files: Blob[], nombres: string[], solo
   const nuevos = files.map((_, i) => ({ id: uid(), name: nombres[i] || `vídeo ${i + 1}`, soloGraciosa: soloGraciosa || undefined }));
   nuevos.forEach((n, i) => enMemoria.set(n.id, files[i]));
   guardando.set(pid, (guardando.get(pid) ?? 0) + files.length);
-  arrancar(pid);
-  colaGuardar = colaGuardar.then(async () => {
+  // se apuntan todos ya: si iOS cierra la app a mitad de copiarlos, al volver se sabe cuáles faltan
+  const apuntados = actualizarProyecto(pid, (q) => { (q.pendientes ??= []).push(...nuevos.map((n) => ({ ...n, copiando: true }))); });
+  colaGuardar = colaGuardar.then(() => apuntados).then(async () => {
+    arrancar(pid);
     for (const [i, n] of nuevos.entries()) {
       try {
         await guardarArchivo(`${pid}/${n.id}`, files[i]);
-        const p = await actualizarProyecto(pid, (q) => { (q.pendientes ??= []).push(n); });
+        const p = await actualizarProyecto(pid, (q) => { const x = q.pendientes?.find((y) => y.id === n.id); if (x) delete x.copiando; });
         emitir({ guardando: (guardando.get(pid) ?? 1) - 1 }, p);
       } catch (e) {
         console.warn('No se pudo guardar', n.name, e);
         enMemoria.delete(n.id);
-        await actualizarProyecto(pid, (q) => { (q.fallidos ??= []).push(n.name); });
+        await actualizarProyecto(pid, (q) => { q.pendientes = q.pendientes?.filter((y) => y.id !== n.id); (q.fallidos ??= []).push(n.name); });
       }
       guardando.set(pid, Math.max(0, (guardando.get(pid) ?? 1) - 1));
       despertar?.();
@@ -106,7 +108,7 @@ export function arrancar(pid: string) {
 async function bucle(pid: string) {
   let p = await cargarProyecto(pid);
   if (!p) return;
-  const total = () => (p!.clips.length + (p!.fallidos?.length ?? 0) + (p!.pendientes?.length ?? 0) + (guardando.get(pid) ?? 0));
+  const total = () => (p!.clips.length + (p!.fallidos?.length ?? 0) + (p!.pendientes?.length ?? 0));
   estado = { id: pid, hechos: p.clips.length, total: total(), guardando: guardando.get(pid) ?? 0, msg: 'Preparando…', f: 0, activo: true };
   emitir({}, p);
   await pantallaEncendida(true);
@@ -114,9 +116,11 @@ async function bucle(pid: string) {
   while (true) {
     p = await cargarProyecto(pid);
     if (!p) break;
-    const sig = p.pendientes?.[0];
+    const copiando = (guardando.get(pid) ?? 0) > 0;
+    // sin copia en marcha, un vídeo "copiando" es uno que se perdió al cerrarse la app: se marca como fallido
+    const sig = p.pendientes?.find((x) => !x.copiando || !copiando);
     if (!sig) {
-      if ((guardando.get(pid) ?? 0) > 0) {
+      if (copiando) {
         emitir({ msg: 'Copiando tus vídeos a la app…' });
         await new Promise<void>((r) => { despertar = r; setTimeout(r, 1500); });
         continue;
@@ -132,7 +136,7 @@ async function bucle(pid: string) {
       modelos = true;
     }
     prog(`Analizando vídeo ${hechos + 1} de ${n}`);
-    const blob = enMemoria.get(sig.id) ?? (await cargarArchivo(`${pid}/${sig.id}`));
+    const blob = enMemoria.get(sig.id) ?? (await cargarArchivo(`${pid}/${sig.id}`).catch(() => undefined));
     let info = null;
     try {
       if (!blob) throw new Error('vídeo no encontrado');
