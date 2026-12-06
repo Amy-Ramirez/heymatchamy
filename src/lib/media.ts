@@ -34,6 +34,7 @@ export async function* fotogramas(a: Abierto, tiempos: number[], ancho = 224) {
  * Devuelve null si el navegador no puede (entonces se usa el método normal).
  */
 export async function fotogramasClave(a: Abierto, tiempos: number[], ancho = 224): Promise<{ t: number; c: HTMLCanvasElement }[] | null> {
+  let dec: VideoDecoder | null = null;
   try {
     if (typeof VideoDecoder === 'undefined') return null;
     const cfg = await a.video.getDecoderConfig();
@@ -49,7 +50,7 @@ export async function fotogramasClave(a: Abierto, tiempos: number[], ancho = 224
     if (paquetes.length < Math.min(3, tiempos.length)) return null;
     let ultimo: VideoFrame | null = null;
     let fallo: unknown = null;
-    const dec = new VideoDecoder({ output: (f) => { ultimo?.close(); ultimo = f; }, error: (e) => { fallo = e; } });
+    dec = new VideoDecoder({ output: (f) => { ultimo?.close(); ultimo = f; }, error: (e) => { fallo = e; } });
     dec.configure(cfg);
     const out: { t: number; c: HTMLCanvasElement }[] = [];
     const rot = a.video.rotation;
@@ -73,11 +74,13 @@ export async function fotogramasClave(a: Abierto, tiempos: number[], ancho = 224
       f.close();
       out.push({ t: p.timestamp, c });
     }
-    dec.close();
     return out.length ? out : null;
   } catch (e) {
     console.warn('[analisis] fotogramas clave no disponibles, uso el método normal', e);
     return null;
+  } finally {
+    // libera el decodificador de vídeo del iPhone siempre, aunque falle
+    try { if (dec && dec.state !== 'closed') dec.close(); } catch { /* */ }
   }
 }
 

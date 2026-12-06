@@ -41,8 +41,10 @@ export async function mezclar(
   const total = duracionTotal(p.segments);
   const off = new OfflineAudioContext(2, Math.ceil(total * SR) + 1, SR);
   const abiertos = new Map<string, Abierto>();
+  const ultimo = new Map<string, number>();
+  p.segments.forEach((s, k) => ultimo.set(s.clipId, k));
   let t = 0;
-  for (const s of p.segments) {
+  for (const [si, s] of p.segments.entries()) {
     const lento = Math.abs(s.speed - 1) > 0.05;
     if (s.clipVol > 0 && !lento) {
       const b = blobs.get(s.clipId);
@@ -65,6 +67,7 @@ export async function mezclar(
       }
     }
     t += s.dur;
+    if (ultimo.get(s.clipId) === si) { abiertos.get(s.clipId)?.input.dispose?.(); abiertos.delete(s.clipId); }
   }
   for (const a of abiertos.values()) a.input.dispose?.();
 

@@ -3,27 +3,50 @@ import type { Cat, ClipInfo, FrameInfo, Project, Segment, SectionId, Zoom } from
 
 export const uid = () => Math.random().toString(36).slice(2, 10);
 
-interface Hueco { section: SectionId; cats: Cat[]; dur: number; zoom: Zoom; speed?: number; movimiento?: 'bueno' | 'malo'; minimo?: number }
+interface Hueco {
+  section: SectionId; cats: Cat[]; dur: number; zoom: Zoom; speed?: number; movimiento?: 'bueno' | 'malo';
+  /** solo entra si hay un plano que de verdad sea de eso (si no, se salta) */
+  minimo?: number;
+  /** de un clip distinto a los ya usados en la sección (para que se vea el local entero, no el mismo rincón) */
+  distinto?: boolean;
+  /** premia lo que se mueve y llama la atención (vertidos, el matcha en movimiento) */
+  llamativo?: boolean;
+}
 
-// Plantilla: unos 23 s de review + ~3 s de tomas falsas. Un cambio cada 1–2,5 s.
+// Plantilla de ~26 s + la parte graciosa. Ritmo variado como en los vídeos que funcionan:
+// planos rápidos (0,5–0,8 s) para el local y los detalles, y planos largos para el vertido a cámara lenta,
+// el sorbo y el veredicto. Al grabar la voz, cada sección se estira o encoge entera (se mantiene el ritmo).
 const PLANTILLA: Hueco[] = [
-  { section: 'gancho', cats: ['vertido', 'matcha'], dur: 2.0, zoom: 'in', movimiento: 'bueno' },
-  { section: 'lugar', cats: ['fachada'], dur: 1.4, zoom: 'in' },
-  { section: 'lugar', cats: ['fachada', 'carta'], dur: 1.2, zoom: 'golpe' },
-  { section: 'ambiente', cats: ['interior', 'arte'], dur: 1.2, zoom: 'in' },
-  { section: 'ambiente', cats: ['arte', 'interior'], dur: 1.2, zoom: 'golpe' },
-  { section: 'preparacion', cats: ['preparacion'], dur: 1.3, zoom: 'in', movimiento: 'bueno' },
-  { section: 'preparacion', cats: ['preparacion', 'vertido'], dur: 1.3, zoom: 'golpe', movimiento: 'bueno' },
-  { section: 'preparacion', cats: ['vertido', 'preparacion'], dur: 1.5, zoom: 'in', speed: 0.6, movimiento: 'bueno' },
-  { section: 'sorbo', cats: ['persona'], dur: 1.8, zoom: 'in' },
-  { section: 'sorbo', cats: ['persona'], dur: 1.4, zoom: 'golpe' },
-  { section: 'ficha', cats: ['matcha', 'vertido'], dur: 2.0, zoom: 'in' },
-  { section: 'ficha', cats: ['matcha', 'persona'], dur: 2.0, zoom: 'golpe' },
-  { section: 'ficha', cats: ['matcha', 'vertido'], dur: 2.0, zoom: 'out' },
-  // extra: la comida solo entra si de verdad hay planos de comida, y como mucho ~3 s (ESTILO.md)
-  { section: 'comida', cats: ['comida'], dur: 1.5, zoom: 'in', minimo: 0.22 },
-  { section: 'comida', cats: ['comida'], dur: 1.3, zoom: 'golpe', minimo: 0.22 },
-  { section: 'veredicto', cats: ['persona', 'matcha'], dur: 2.8, zoom: 'out' },
+  // GANCHO: lo más llamativo primero y dos flashes rápidos
+  { section: 'gancho', cats: ['vertido', 'matcha'], dur: 1.5, zoom: 'in', movimiento: 'bueno', llamativo: true },
+  { section: 'gancho', cats: ['matcha', 'arte', 'interior'], dur: 0.5, zoom: 'golpe', llamativo: true, distinto: true, minimo: 0.15 },
+  { section: 'gancho', cats: ['persona', 'matcha'], dur: 0.6, zoom: 'golpe', llamativo: true, distinto: true, minimo: 0.15 },
+  // LUGAR: la fachada con el nombre y el precio
+  { section: 'lugar', cats: ['fachada'], dur: 1.8, zoom: 'in', distinto: true },
+  { section: 'lugar', cats: ['carta', 'fachada'], dur: 0.9, zoom: 'golpe', distinto: true, minimo: 0.15 },
+  // AMBIENTE: montaje rápido del local, cada plano de un vídeo distinto
+  { section: 'ambiente', cats: ['interior', 'arte'], dur: 1.1, zoom: 'in', distinto: true },
+  { section: 'ambiente', cats: ['arte', 'interior'], dur: 0.6, zoom: 'golpe', distinto: true, minimo: 0.16 },
+  { section: 'ambiente', cats: ['interior', 'fachada'], dur: 0.7, zoom: 'out', distinto: true, minimo: 0.16 },
+  { section: 'ambiente', cats: ['interior', 'arte'], dur: 0.6, zoom: 'golpe', distinto: true, minimo: 0.16 },
+  { section: 'ambiente', cats: ['interior', 'arte', 'fachada'], dur: 1.0, zoom: 'in', distinto: true, minimo: 0.16 },
+  // PREPARACIÓN: detalles rápidos y el vertido a cámara lenta (el plano estrella)
+  { section: 'preparacion', cats: ['preparacion'], dur: 1.1, zoom: 'in', movimiento: 'bueno' },
+  { section: 'preparacion', cats: ['preparacion', 'vertido'], dur: 0.7, zoom: 'golpe', movimiento: 'bueno', distinto: true },
+  { section: 'preparacion', cats: ['vertido', 'preparacion'], dur: 2.4, zoom: 'in', speed: 0.5, movimiento: 'bueno', llamativo: true },
+  // SORBO
+  { section: 'sorbo', cats: ['persona'], dur: 1.7, zoom: 'in' },
+  { section: 'sorbo', cats: ['persona'], dur: 0.8, zoom: 'golpe', distinto: true },
+  // FICHA: planos del matcha alternando cerca / lejos
+  { section: 'ficha', cats: ['matcha', 'vertido'], dur: 1.3, zoom: 'in' },
+  { section: 'ficha', cats: ['matcha', 'persona'], dur: 0.8, zoom: 'golpe', distinto: true },
+  { section: 'ficha', cats: ['matcha', 'vertido'], dur: 1.5, zoom: 'out' },
+  { section: 'ficha', cats: ['matcha', 'arte'], dur: 0.7, zoom: 'golpe', distinto: true },
+  { section: 'ficha', cats: ['matcha', 'persona'], dur: 1.4, zoom: 'in' },
+  // COMIDA: solo si de verdad hay planos de comida
+  { section: 'comida', cats: ['comida'], dur: 1.3, zoom: 'in', minimo: 0.22 },
+  { section: 'comida', cats: ['comida'], dur: 0.8, zoom: 'golpe', minimo: 0.22, distinto: true },
+  { section: 'veredicto', cats: ['persona', 'matcha'], dur: 2.6, zoom: 'out' },
 ];
 export const DUR_TOMAS = 3.2;
 
@@ -67,7 +90,7 @@ function solapa(usado: Usado, id: string, a: number, b: number) {
   return (usado.get(id) ?? []).some(([x, y]) => a < y + 0.3 && b > x - 0.3);
 }
 
-export function mejoresVentanas(clips: ClipInfo[], cats: Cat[], fuente: number, usado: Usado, mov?: 'bueno' | 'malo'): Ventana[] {
+export function mejoresVentanas(clips: ClipInfo[], cats: Cat[], fuente: number, usado: Usado, mov?: 'bueno' | 'malo', llamativo = false): Ventana[] {
   const out: Ventana[] = [];
   for (const c of clips) {
     if (c.dur < Math.min(fuente, 0.8)) continue;
@@ -81,6 +104,10 @@ export function mejoresVentanas(clips: ClipInfo[], cats: Cat[], fuente: number, 
       const m = fs.reduce((a, f) => a + f.motion, 0) / fs.length;
       if (mov === 'bueno') sc *= 1 + Math.min(0.4, m);
       else sc *= 1 - Math.min(0.5, Math.max(0, m - 0.25));
+      if (llamativo) {
+        const g = fs.reduce((a, f) => a + f.green, 0) / fs.length;
+        sc *= 1 + Math.min(0.6, m * 1.5) + Math.min(0.3, g * 3);
+      }
       // la protagonista es quien más sale en cámara: premia los clips con más tiempo de cara
       if (cats[0] === 'persona') sc *= 1 + 0.15 * Math.log2(1 + segundosCara(c));
       sc *= Math.pow(0.82, veces);              // variedad: no abusar del mismo clip
@@ -128,15 +155,26 @@ export function segTomas(p: Project): Segment | null {
   return { id: uid(), clipId: t.clipId, section: 'tomas', start: t.start, dur: t.dur, speed: 1, zoom: 'fijo', focus: [0.5, 0.45], crop: 1, bw: true, clipVol: 1 };
 }
 
+export const PLANTILLA_V = 2;
+
 export function montar(p: Project): Segment[] {
+  p.plantilla = PLANTILLA_V;
   const usado: Usado = new Map();
   const tomas = p.graciosa ?? p.tomasCands[p.tomasIdx];
   if (tomas) usado.set(tomas.clipId, [[tomas.start, tomas.start + tomas.dur]]);
   const clips = p.clips.filter((c) => !c.soloGraciosa);
   const segs: Segment[] = [];
+  const enSeccion = new Map<SectionId, Set<string>>();
   for (const h of PLANTILLA) {
     const speed = h.speed ?? 1;
-    let v = mejoresVentanas(clips, h.cats, h.dur * speed, usado, h.movimiento)[0];
+    let vs = mejoresVentanas(clips, h.cats, h.dur * speed, usado, h.movimiento, h.llamativo);
+    // nunca dos planos seguidos del mismo vídeo (parece un salto), y en las secciones "distinto", vídeos nuevos
+    const ya = new Set(h.distinto ? enSeccion.get(h.section) ?? [] : []);
+    const previo = segs[segs.length - 1]?.clipId;
+    if (previo) ya.add(previo);
+    const otros = vs.filter((x) => !ya.has(x.clip.id));
+    if (otros.length && otros[0].score >= (vs[0]?.score ?? 0) * 0.5) vs = otros;
+    let v = vs[0];
     if (h.minimo !== undefined) { if (!v || v.score < h.minimo) continue; }
     else if (!v) v = mejoresVentanas(clips, ['matcha', 'persona', 'interior'], h.dur * speed, usado)[0];
     if (!v) continue;
@@ -153,6 +191,8 @@ export function montar(p: Project): Segment[] {
     const u = usado.get(v.clip.id) ?? [];
     u.push([v.start, v.start + h.dur * sp]);
     usado.set(v.clip.id, u);
+    if (!enSeccion.has(h.section)) enSeccion.set(h.section, new Set());
+    enSeccion.get(h.section)!.add(v.clip.id);
   }
   const t = segTomas(p);
   if (t) segs.push(t);

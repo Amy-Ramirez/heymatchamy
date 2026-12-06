@@ -46,6 +46,15 @@ const SABOR: Record<string, string> = {
   latte: 'Suave y equilibrado', solo: 'Intenso y umami, un pelín amargo', fresa: 'Dulce y afrutado',
   crema: 'Dulce y cremoso', frappe: 'Dulce, casi de postre', tonica: 'Refrescante y cítrico', coco: 'Suave, con toque de coco',
 };
+const SABOR_FRASE: Record<string, string> = {
+  latte: 'está muy equilibrado: se nota el matcha sin que amargue',
+  solo: 'sabe a matcha de verdad, intenso y con ese punto umami',
+  fresa: 'mezcla genial el dulzor de la fresa con el matcha',
+  crema: 'es súper cremoso, casi como un postre',
+  frappe: 'es fresquito y dulce, ideal para el calor',
+  tonica: 'es refrescante y diferente, con burbujas y un toque cítrico',
+  coco: 'es suave y el coco le queda muy bien',
+};
 const COMIDA: Record<string, string> = {
   croissant: 'un croissant', tarta: 'una tarta', galleta: 'una cookie', tostada: 'una tostada', tortitas: 'unas tortitas',
   japones: 'dulces japoneses', bowl: 'un bowl', bollo: 'un bollo dulce', sandwich: 'un sándwich',
@@ -130,8 +139,11 @@ export function sugerir(p: Project): Sugerencia {
   if (arte) frasesDest.push('Te lo sirven con latte art.');
   else if ((r.vaso?.ceramica ?? 0) > 0.55 && hay('vaso')) frasesDest.push('Lo sirven en una taza de cerámica preciosa.');
   else if (helado && (r.vaso?.cristal ?? 0) > 0.55 && hay('vaso')) frasesDest.push('En vaso de cristal, se ven las capas perfectas.');
+  if (estilos[1]) frasesDest.push(LOCAL[estilos[1]].replace(/^El local es|^El sitio es|^Es /, (m) => m === 'Es ' ? 'También es ' : 'Además es') + '.');
+  if (tipo) frasesDest.push(`El ${(bebida || 'matcha').toLowerCase()} ${SABOR_FRASE[tipo]}.`);
   if (comida) frasesDest.push(`Lo acompañé con ${comidas.join(' y ')}.`);
-  const destacado = frasesDest.slice(0, 3).join(' ');
+  if (estilos.some((e) => ['acogedor', 'luminoso', 'plantas', 'minimalista'].includes(e))) frasesDest.push('Perfecto para ir con calma, a charlar o a trabajar un rato.');
+  const destacado = frasesDest.slice(0, 5).join(' ');
 
   // ---- frases del guion (voz en off)
   const frases: Partial<Record<SectionId, string>> = {};

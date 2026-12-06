@@ -28,11 +28,19 @@ export async function exportar(
   const nTotal = Math.round(total * FPS);
   const gs = grupos(p.palabras);
   const abiertos = new Map<string, Abierto>();
+  // cada vídeo se cierra en cuanto deja de hacer falta (con 26 clips abiertos el iPhone se queda sin memoria)
+  const ultimo = new Map<string, number>();
+  p.segments.forEach((s, k) => ultimo.set(s.clipId, k));
+  // último fotograma bueno: si un instante no se puede leer, se repite (nunca negro ni textos encima de textos)
+  const base = document.createElement('canvas');
+  base.width = W; base.height = H;
+  const bctx = base.getContext('2d')!;
+  bctx.fillStyle = '#000'; bctx.fillRect(0, 0, W, H);
   let n = 0;
   let t0 = 0;
-  for (const s of p.segments) {
+  for (const [si, s] of p.segments.entries()) {
     const b = blobs.get(s.clipId);
-    if (!b) continue;
+    if (!b) { t0 += s.dur; continue; }
     let a = abiertos.get(s.clipId);
     if (!a) { a = await abrir(b); abiertos.set(s.clipId, a); }
     const ancho = Math.min(a.w, 1440);
@@ -45,9 +53,10 @@ export async function exportar(
     for await (const wc of sink.canvasesAtTimestamps(tiempos)) {
       const t = (n0 + k) / FPS;
       if (wc) {
-        ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
-        dibujarPlano(ctx, wc.canvas as CanvasImageSource, wc.canvas.width, wc.canvas.height, s, t - t0);
+        bctx.fillStyle = '#000'; bctx.fillRect(0, 0, W, H);
+        dibujarPlano(bctx, wc.canvas as CanvasImageSource, wc.canvas.width, wc.canvas.height, s, t - t0);
       }
+      ctx.drawImage(base, 0, 0);
       dibujarCapas(ctx, p, t, gs);
       await video.add(t, 1 / FPS);
       k++; n++;
@@ -55,6 +64,7 @@ export async function exportar(
     }
     t0 += s.dur;
     n = Math.max(n, fin);
+    if (ultimo.get(s.clipId) === si) { a.input.dispose?.(); abiertos.delete(s.clipId); }
   }
   for (const a of abiertos.values()) a.input.dispose?.();
   video.close();

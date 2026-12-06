@@ -192,34 +192,17 @@ function tarjetaVeredicto(ctx: Ctx, p: Project, t: number, ini: number) {
     caja(ctx, ZS.x0 + 6, y0, ZS.x1 - 6, y1, CREMA, 44);
     ctx.textAlign = 'center'; ctx.textBaseline = 'top';
     ctx.fillStyle = '#6e785a'; ctx.font = f(40, 800); ctx.fillText('VEREDICTO', CX, y0 + 40);
-    ctx.fillStyle = VERDE_OSC; ctx.font = f(200); ctx.fillText(i.nota || '?', CX, y0 + 95);
-    const txt = '¿VOLVERÍA? ' + (i.volveria ? 'SÍ' : 'NO');
-    ctx.font = f(54);
-    const tw = ctx.measureText(txt).width;
-    caja(ctx, CX - tw / 2 - 34, y0 + 360, CX + tw / 2 + 34, y0 + 460, i.volveria ? VERDE : '#EB786E', 50, false);
-    ctx.fillStyle = VERDE_OSC; ctx.textBaseline = 'middle'; ctx.fillText(txt, CX, y0 + 412);
+    ctx.fillStyle = VERDE_OSC; ctx.font = f(220); ctx.fillText(i.nota || '?', CX, y0 + 105);
     const pie = [i.bebida, i.precio, i.lugar].filter(Boolean).join(' · ');
-    const { px, ls } = ajustar(ctx, pie, 42, ZS.x1 - ZS.x0 - 80, 2);
+    const { px, ls } = ajustar(ctx, pie, 46, ZS.x1 - ZS.x0 - 80, 3);
     ctx.fillStyle = '#46463c'; ctx.textBaseline = 'top'; ctx.font = f(px, 800);
-    ls.forEach((l, k) => ctx.fillText(l, CX, y0 + 505 + k * px * 1.15));
+    ls.forEach((l, k) => ctx.fillText(l, CX, y0 + 420 + k * px * 1.15));
     // llamada a guardar (los guardados empujan el vídeo)
     const cta = '📌 GUÁRDALO PARA TU PRÓXIMO PLAN';
     ctx.font = f(34, 800);
     const cw = ctx.measureText(cta).width;
     caja(ctx, CX - cw / 2 - 26, y1 + 30, CX + cw / 2 + 26, y1 + 96, VERDE_OSC, 33, false);
     ctx.fillStyle = CREMA; ctx.textBaseline = 'middle'; ctx.fillText(cta, CX, y1 + 64);
-  });
-}
-
-function etiquetaTomas(ctx: Ctx, t: number, ini: number) {
-  if (t - ini < 0.12) { ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.fillRect(0, 0, W, H); }
-  pop(ctx, t, ini, CX, 330, () => {
-    ctx.font = f(46);
-    const txt = 'TOMAS FALSAS 🙈';
-    const tw = ctx.measureText(txt).width;
-    caja(ctx, CX - tw / 2 - 30, 290, CX + tw / 2 + 30, 370, '#111', 40, false);
-    ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(txt, CX, 332);
   });
 }
 
@@ -288,7 +271,8 @@ export function dibujarCapas(ctx: Ctx, p: Project, t: number, gs: Word[][]) {
     }
   }
   if ((ini = en('veredicto')) !== null) tarjetaVeredicto(ctx, p, t, ini);
-  if ((ini = en('tomas')) !== null) etiquetaTomas(ctx, t, ini);
+  // la parte graciosa va limpia: solo la imagen en blanco y negro, sin textos ni subtítulos
+  if (en('tomas') !== null) return;
   if (p.subsOn && gs.length) {
     const y = en('lugar') !== null ? 1190 : 1120;
     subtitulos(ctx, gs, t, y);

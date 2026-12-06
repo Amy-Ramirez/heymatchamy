@@ -5,9 +5,10 @@ import { guardarProyecto, cargarProyecto, listarProyectos, borrarProyecto, guard
 import { anadirVideos, arrancar, esperarFin, pantallaEncendida, recuperar, suscribir, type Estado } from './lib/trabajo';
 import { ajustes, guardarAjustes, type Ajustes } from './lib/ajustes';
 import { ESTILOS } from './lib/musica';
-import { montar, candidatasTomas, segTomas, uid, rangos, ajustarSecciones, duracionTotal, mejoresVentanas } from './lib/autoedit';
+import { montar, candidatasTomas, segTomas, uid, rangos, ajustarSecciones, duracionTotal, mejoresVentanas, PLANTILLA_V } from './lib/autoedit';
 import { guionPorDefecto, ideasGancho, alinear, duracionesDesdeVoz, textoPublicacion, ORDEN_VOZ, type Red } from './lib/guion';
 import { Player } from './lib/player';
+import { aplicarSugerencia, sugerir } from './lib/sugerencias';
 import { mezclar, decodificar, inicioVoz, MUSICA0 } from './lib/audio';
 import { transcribir } from './lib/ai';
 import { exportar } from './lib/export';
@@ -248,7 +249,6 @@ function Nuevo({ id, volver, montar: irMontar }: { id?: string; volver: () => vo
       <div class="tarjeta">
         <h3>Tu veredicto</h3>
         <div class="chips">{['6/10', '7/10', '7,5/10', '8/10', '8,5/10', '9/10', '9,5/10', '10/10'].map((x) => <button class={info.nota === x ? 'chip on' : 'chip'} onClick={() => set('nota', x)}>{x}</button>)}</div>
-        <div class="chips"><button class={info.volveria ? 'chip on' : 'chip'} onClick={() => set('volveria', true)}>Volvería 👍</button><button class={!info.volveria ? 'chip on' : 'chip'} onClick={() => set('volveria', false)}>No volvería 👎</button></div>
       </div>
 
       <div class="tarjeta">
@@ -406,8 +406,17 @@ function Editor({ id, salir }: { id: string; salir: () => void }) {
 
   useEffect(() => {
     (async () => {
-      const pr = await cargarProyecto(id);
+      let pr = await cargarProyecto(id);
       if (!pr) return salir();
+      // vídeos montados con la versión anterior: se rehacen con los cortes nuevos y sin «¿volvería?» ni «¿cuál pruebo ahora?»
+      if ((pr.plantilla ?? 1) < PLANTILLA_V) {
+        pr = (await actualizarProyecto(id, (q) => {
+          aplicarSugerencia(q, sugerir(q)); // textos más largos (solo los que no has cambiado tú)
+          q.segments = montar(q);
+          if (/volver|pruebo ahora/i.test(q.guion.veredicto ?? '')) q.guion.veredicto = guionPorDefecto(q.info, q.frases).veredicto;
+          aplicarVoz(q);
+        })) ?? pr;
+      }
       const m = new Map<string, Blob>();
       for (const c of pr.clips) { const b = await cargarArchivo(`${pr.id}/${c.id}`); if (b) m.set(c.id, b); }
       const vb = await cargarArchivo(`${pr.id}/voz`);
@@ -658,7 +667,6 @@ function PanelTextos({ p, cambiar }: { p: Project; cambiar: (fn: (q: Project) =>
       <Campo l="Nota" v={p.info.nota} on={(v) => set('nota', v)} />
       <Campo l="Precio" v={p.info.precio} on={(v) => set('precio', v)} />
       <div class="chips">
-        <button class={p.info.volveria ? 'chip on' : 'chip'} onClick={() => set('volveria', !p.info.volveria)}>{p.info.volveria ? 'Volvería 👍' : 'No volvería 👎'}</button>
         <button class={p.subsOn ? 'chip on' : 'chip'} onClick={() => cambiar((q) => { q.subsOn = !q.subsOn; })}>Subtítulos {p.subsOn ? 'sí' : 'no'}</button>
       </div>
       {p.palabras.length > 0 && <>
@@ -725,17 +733,44 @@ function PanelVoz({ p, cambiar, vozRef, player, setOcupado }: {
   return (
     <div>
       <p class="suave">Lee el guion con tu tono normal. No hace falta clavarlo: el vídeo se ajusta a tu voz y lo que improvises sale en los subtítulos.</p>
-      <div class="guion">
-        {ORDEN_VOZ.filter((s) => r[s]).map((s) => (
-          <label class="campo"><span>{SECCIONES.find((x) => x.id === s)!.nombre}</span>
-            <textarea rows={2} value={p.guion[s] ?? ''} onInput={(e) => cambiar((q) => { q.guion[s] = (e.target as HTMLTextAreaElement).value; })} /></label>
-        ))}
-      </div>
-      <button class="btn sec" onClick={() => cambiar((q) => { q.guion = guionPorDefecto(q.info, q.frases); })}>↺ Regenerar guion con los textos</button>
+      <GuionSeguido p={p} cambiar={cambiar} secciones={ORDEN_VOZ.filter((s) => r[s])} />
       <button class={grabando ? 'btn grande rec' : 'btn grande'} onClick={grabar}>{grabando ? '■ Parar' : '🎙 Grabar voz'}</button>
       <label class="btn sec subir-audio">📁 Subir nota de voz<input type="file" accept="audio/*,video/*" onChange={(e) => { const f = (e.target as HTMLInputElement).files?.[0]; if (f) procesar(f).catch((er) => setEstado('Error: ' + er.message)); }} /></label>
       {estado && <p class="estado">{estado}</p>}
       {p.voz && <button class="btn peligro" onClick={() => { vozRef.current = null; cambiar((q) => { q.voz = undefined; q.palabras = []; q.dicho = undefined; }); setOcupado(''); }}>Quitar la voz</button>}
+    </div>
+  );
+}
+
+/**
+ * El guion entero en un solo texto, para leerlo de corrido y editarlo.
+ * Cada párrafo (separado por una línea en blanco) es una parte del vídeo, en orden:
+ * así, al grabar, cada parte del vídeo se ajusta a cuando la dices.
+ */
+function GuionSeguido({ p, cambiar, secciones }: { p: Project; cambiar: (fn: (q: Project) => void) => void; secciones: SectionId[] }) {
+  const unir = (q: Project) => secciones.map((s) => (q.guion[s] ?? '').trim()).filter(Boolean).join('\n\n');
+  const [txt, setTxt] = useState(() => unir(p));
+  const [version, setVersion] = useState(0);
+  useEffect(() => { setTxt(unir(p)); }, [version]);
+  function editar(v: string) {
+    setTxt(v);
+    const pars = v.split(/\n\s*\n/).map((x) => x.trim()).filter(Boolean);
+    // las partes que estaban vacías (p. ej. sin comida) no cuentan: se reparten los párrafos entre las que tienen texto
+    const conTexto = secciones.filter((s) => (p.guion[s] ?? '').trim());
+    const destino = conTexto.length >= pars.length ? conTexto : secciones;
+    cambiar((q) => {
+      for (const s of secciones) q.guion[s] = '';
+      pars.forEach((x, k) => {
+        const s = destino[Math.min(k, destino.length - 1)];
+        q.guion[s] = q.guion[s] ? q.guion[s] + ' ' + x : x;
+      });
+    });
+  }
+  return (
+    <div>
+      <textarea class="guion-seguido" rows={14} value={txt} onInput={(e) => editar((e.target as HTMLTextAreaElement).value)} />
+      <small class="suave">Cada párrafo es una parte del vídeo (gancho, sitio, local, preparación…). Cambia lo que quieras; deja una línea en blanco entre partes.</small>
+      <button class="btn sec" onClick={() => { cambiar((q) => { q.guion = guionPorDefecto(q.info, q.frases); }); setTimeout(() => setVersion((x) => x + 1)); }}>↺ Volver al guion automático</button>
     </div>
   );
 }

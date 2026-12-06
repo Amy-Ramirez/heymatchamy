@@ -11,10 +11,10 @@ export function guionPorDefecto(i: Info, frases: Partial<Record<SectionId, strin
     lugar: `Hoy vengo a ${i.lugar || 'esta cafetería'}${i.zona ? `, en ${i.zona}` : ''}.`,
     ambiente: frases.ambiente || (i.destacado ? i.destacado.split(/(?<=[.!?])\s/)[0] : 'Mirad qué sitio.'),
     preparacion: frases.preparacion || 'Y mirad cómo lo preparan.',
-    sorbo: `Me pedí ${i.bebida ? 'un ' + minus(i.bebida) : 'el matcha'}${i.precio ? `, ${i.precio.replace('€', ' euros')}` : ''}.`,
+    sorbo: `Me pedí ${i.bebida ? 'un ' + minus(i.bebida) : 'el matcha'}${i.precio ? `, ${i.precio.replace(/\s*€/, ' euros')}` : ''}.`,
     comida: frases.comida || (i.comida ? `Y para acompañar, ${i.comida.charAt(0).toLowerCase() + i.comida.slice(1)}.` : ''),
     ficha: [i.color && `De color, ${i.color.toLowerCase()}.`, i.textura && `De textura, ${i.textura.toLowerCase()}.`, i.sabor && `Y de sabor, ${i.sabor.toLowerCase()}.`].filter(Boolean).join(' '),
-    veredicto: `${nota ? `Le doy un ${nota}` : 'Mi veredicto'}${i.volveria ? ', y volvería seguro' : ', pero no volvería'}. ¿Cuál pruebo ahora?`,
+    veredicto: nota ? `Mi nota: un ${nota}.` : '',
   };
 }
 
@@ -160,12 +160,35 @@ export function hashtags(i: Info, red: Red): string {
 
 export function textoPublicacion(i: Info, red: Red = 'tiktok') {
   const ciudad = ajustes().ciudad;
-  const l1 = `${i.lugar || 'Esta cafetería'}${i.zona ? ` (${i.zona}, ${ciudad})` : ` (${ciudad})`}: ${i.bebida || 'matcha'}${i.precio ? ` por ${i.precio}` : ''}${i.nota ? ` · ${i.nota}` : ''} 🍵`;
-  const l2 = [i.color, i.textura, i.sabor].filter(Boolean).map((x, k) => (k ? minus(x!) : x)).join(', ');
-  const comida = i.comida ? `\n🍰 ${i.comida}` : '';
-  const ubic = red === 'instagram' && i.lugar ? `\n📍 ${i.lugar}${i.zona ? ', ' + i.zona : ''}` : '';
-  const cta = red === 'tiktok' ? '¿Cuál pruebo ahora? 👇 Guárdalo para tu próximo plan 📌' : '¿Cuál pruebo ahora? 👇 Guárdalo para tu próximo plan y compártelo con quien vendrías 📌';
-  return `${l1}\n\n${l2 ? l2.charAt(0).toUpperCase() + l2.slice(1) + '. ' : ''}${i.volveria ? 'Volvería seguro.' : 'No volvería.'}${i.destacado ? `\n${i.destacado}` : ''}${comida}${ubic}\n\n${i.serie ? i.serie + '. ' : ''}${cta}\n\n${hashtags(i, red)}`;
+  const sitio = i.lugar || 'esta cafetería';
+  const bebida = i.bebida ? minus(i.bebida) : 'matcha';
+  const donde = i.zona ? `${i.zona}, ${ciudad}` : ciudad;
+  const titulo = `${i.lugar ? i.lugar.toUpperCase() : 'MATCHA'} 🍵${i.nota ? ` · ${i.nota}` : ''}`;
+  // un párrafo contado como lo dirías tú, con todo lo que la gente busca: dónde, qué, cuánto y qué tal
+  const frases = [
+    `Hoy os traigo ${i.lugar ? sitio : 'una cafetería'} en ${donde}, y me pedí ${/^(un|una|el|la)\s/i.test(bebida) ? bebida : 'un ' + bebida}${i.precio ? ` (${i.precio})` : ''}.`,
+    i.destacado,
+    i.comida && `Para acompañar, ${minus(i.comida)}.`,
+  ].filter(Boolean).map((x) => x!.trim().replace(/([^.!?…])$/, '$1.'));
+  const ficha = [
+    i.color && `🎨 Color: ${minus(i.color)}${i.notaColor ? ` ${'🍃'.repeat(i.notaColor)}` : ''}`,
+    i.textura && `🥛 Textura: ${minus(i.textura)}${i.notaTextura ? ` ${'🍃'.repeat(i.notaTextura)}` : ''}`,
+    i.sabor && `👅 Sabor: ${minus(i.sabor)}${i.notaSabor ? ` ${'🍃'.repeat(i.notaSabor)}` : ''}`,
+  ].filter(Boolean);
+  const datos = [
+    `📍 ${i.lugar || 'Cafetería'}${i.zona ? ` · ${i.zona}` : ''} (${ciudad})`,
+    i.precio && `💸 ${i.bebida || 'Matcha'}: ${i.precio}`,
+    i.nota && `⭐ Mi nota: ${i.nota}`,
+  ].filter(Boolean);
+  const cta = red === 'tiktok' ? '📌 Guárdalo para tu próximo plan matcha.' : '📌 Guárdalo para tu próximo plan y compártelo con quien irías.';
+  return [
+    titulo,
+    frases.join(' '),
+    ficha.join('\n'),
+    datos.join('\n'),
+    [i.serie && `${i.serie}.`, cta].filter(Boolean).join(' '),
+    hashtags(i, red),
+  ].filter(Boolean).join('\n\n');
 }
 
 /** Primera letra en minúscula (salvo siglas o nombres como "Strawberry"). */

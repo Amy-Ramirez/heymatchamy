@@ -103,6 +103,8 @@ export interface Project {
   analizado: boolean;
   /** Vídeos ya guardados en el móvil que faltan por analizar (permite reanudar). */
   /** copiando: aún se está guardando en la app (si la app se cierra antes, ese vídeo se perdió). */
+  /** versión del montaje automático con la que se hizo (para rehacer los de versiones viejas) */
+  plantilla?: number;
   pendientes?: { id: string; name: string; soloGraciosa?: boolean; copiando?: boolean }[];
   /** Vídeos que no se pudieron leer. */
   fallidos?: string[];

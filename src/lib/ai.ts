@@ -21,8 +21,11 @@ export function hayGPU(): Promise<boolean> {
   })();
   return gpu;
 }
+/** iPhone / iPad (los iPad nuevos dicen ser un Mac con pantalla táctil). */
+export const esIOS = typeof navigator !== 'undefined' && (/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
 async function opciones() {
-  return (await hayGPU()) ? { device: 'webgpu' as const, dtype: 'fp16' as const } : { device: 'wasm' as const, dtype: 'q8' as const };
+  // En el iPhone, CPU: la GPU (WebGPU) gasta tanta memoria que iOS cierra la app a mitad de analizar.
+  return !esIOS && (await hayGPU()) ? { device: 'webgpu' as const, dtype: 'fp16' as const } : { device: 'wasm' as const, dtype: 'q8' as const };
 }
 
 export type Progreso = (msg: string, frac?: number) => void;
@@ -114,6 +117,9 @@ export async function transcribir(audio16k: Float32Array, p?: Progreso): Promise
   const r = await t(audio16k, {
     language: 'spanish', task: 'transcribe', return_timestamps: 'word', chunk_length_s: 30, stride_length_s: 5,
   });
+  // libera el transcriptor en cuanto termina: en el iPhone la memoria es justa
+  try { await asr?.dispose?.(); } catch { /* */ }
+  asr = null;
   const chunks: { text: string; timestamp: [number, number | null] }[] = r.chunks ?? [];
   return chunks
     .map((c) => ({ w: c.text.trim(), a: c.timestamp[0], b: c.timestamp[1] ?? c.timestamp[0] + 0.3 }))
