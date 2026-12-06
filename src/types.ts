@@ -77,7 +77,13 @@ export interface Segment {
 export interface Ancla { seg: string; off: number; t: number }
 export type TipoRotulo = 'gancho' | 'lugar' | 'comida' | 'color' | 'textura' | 'sabor' | 'veredicto' | 'libre';
 /** Un texto en pantalla (pista de textos del editor). */
-export interface Rotulo { id: string; tipo: TipoRotulo; texto?: string; a: Ancla; b: Ancla }
+export interface Rotulo {
+  id: string; tipo: TipoRotulo; texto?: string; a: Ancla; b: Ancla;
+  /** desplazamiento respecto a su sitio de siempre (en píxeles del vídeo 1080×1920) */
+  pos?: [number, number];
+  /** tamaño (1 = normal) */
+  escala?: number;
+}
 
 export interface Word { w: string; a: number; b: number }
 

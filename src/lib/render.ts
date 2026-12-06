@@ -83,7 +83,26 @@ function ajustar(ctx: Ctx, txt: string, px: number, maxw: number, maxl = 3) {
   return { px: 36, ls: lineas(ctx, txt, maxw) };
 }
 
+// ------------------------------------------------------------------ dónde ha quedado cada texto
+// (para poder tocarlo en el vídeo y moverlo): se apunta el recuadro de cada tarjeta, en píxeles del canvas.
+export interface Recuadro { x0: number; y0: number; x1: number; y1: number }
+const recuadros = new WeakMap<Ctx, Map<string, Recuadro>>();
+let apuntando: { m: Map<string, Recuadro>; id: string } | null = null;
+/** Recuadros de los textos dibujados la última vez en ese canvas (el último, el de encima). */
+export function recuadrosDe(ctx: Ctx) { return recuadros.get(ctx) ?? new Map<string, Recuadro>(); }
+
+function apuntar(ctx: Ctx, x0: number, y0: number, x1: number, y1: number) {
+  if (!apuntando) return;
+  const m = ctx.getTransform();
+  const xs: number[] = [], ys: number[] = [];
+  for (const [x, y] of [[x0, y0], [x1, y0], [x0, y1], [x1, y1]]) { xs.push(m.a * x + m.c * y + m.e); ys.push(m.b * x + m.d * y + m.f); }
+  const r = apuntando.m.get(apuntando.id);
+  const n = { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
+  apuntando.m.set(apuntando.id, r ? { x0: Math.min(r.x0, n.x0), y0: Math.min(r.y0, n.y0), x1: Math.max(r.x1, n.x1), y1: Math.max(r.y1, n.y1) } : n);
+}
+
 function caja(ctx: Ctx, x0: number, y0: number, x1: number, y1: number, color: string, r = 34, sombra = true) {
+  apuntar(ctx, x0, y0, x1, y1);
   ctx.save();
   if (sombra) { ctx.shadowColor = 'rgba(0,0,0,.35)'; ctx.shadowBlur = 24; ctx.shadowOffsetY = 8; }
   ctx.fillStyle = color;
@@ -232,7 +251,22 @@ function tarjetaLibre(ctx: Ctx, txt: string, t: number, ini: number) {
   });
 }
 
+/** Altura del centro de cada tarjeta (su sitio de siempre). */
+export const CENTRO_ROTULO: Record<Rotulo['tipo'], number> = {
+  gancho: 520, lugar: 900, comida: 360, color: 500, textura: 500, sabor: 500, veredicto: 630, libre: 720,
+};
+
 function dibujarRotulo(ctx: Ctx, p: Project, r: Rotulo, t: number, ini: number) {
+  const e = r.escala ?? 1, [dx, dy] = r.pos ?? [0, 0];
+  if (e === 1 && !dx && !dy) return tarjeta(ctx, p, r, t, ini);
+  const cy = CENTRO_ROTULO[r.tipo];
+  ctx.save();
+  ctx.translate(CX + dx, cy + dy); ctx.scale(e, e); ctx.translate(-CX, -cy);
+  tarjeta(ctx, p, r, t, ini);
+  ctx.restore();
+}
+
+function tarjeta(ctx: Ctx, p: Project, r: Rotulo, t: number, ini: number) {
   switch (r.tipo) {
     case 'gancho': return tarjetaGancho(ctx, p, t, ini);
     case 'lugar': return tarjetaLugar(ctx, p, t, ini);
@@ -295,14 +329,17 @@ export function zonaSegura(ctx: Ctx) {
 /** Superposiciones (textos, tarjetas, subtítulos) para el instante t. */
 export function dibujarCapas(ctx: Ctx, p: Project, t: number, gs: Word[][]) {
   const r = rangos(p.segments);
+  const m = new Map<string, Recuadro>();
+  recuadros.set(ctx, m);
   // la parte graciosa va limpia: solo la imagen en blanco y negro, sin textos ni subtítulos
   if (r.tomas && t >= r.tomas[0] && t < r.tomas[1]) return;
   let conLugar = false;
   for (const ro of rotulosDe(p)) {
     const [a, b] = rangoRotulo(p.segments, ro);
     if (t < a || t >= b) continue;
-    dibujarRotulo(ctx, p, ro, t, a);
-    if (ro.tipo === 'lugar') conLugar = true;
+    apuntando = { m, id: ro.id };
+    try { dibujarRotulo(ctx, p, ro, t, a); } finally { apuntando = null; }
+    if (ro.tipo === 'lugar' && !ro.pos) conLugar = true;
   }
   if (p.subsOn && gs.length) subtitulos(ctx, gs, t, conLugar ? 1190 : 1120);
 }

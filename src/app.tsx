@@ -8,13 +8,13 @@ import { ESTILOS } from './lib/musica';
 import { montar, candidatasTomas, segTomas, uid, rangos, ajustarSecciones, duracionTotal, mejoresVentanas, PLANTILLA_V } from './lib/autoedit';
 import { guionPorDefecto, ideasGancho, alinear, duracionesDesdeVoz, textoPublicacion, ORDEN_VOZ, type Red } from './lib/guion';
 import { Player } from './lib/player';
-import { Pistas, EditarPlano, EditarRotulo, nuevoTexto, type Cambiar } from './pistas';
+import { Pistas, EditarPlano, EditarRotulo, nuevoTexto, conRotulos, type Cambiar } from './pistas';
 import { rotulosDe, normalizar } from './lib/rotulos';
 import { aplicarSugerencia, sugerir } from './lib/sugerencias';
 import { mezclar, decodificar, inicioVoz, MUSICA0 } from './lib/audio';
 import { transcribir } from './lib/ai';
 import { exportar } from './lib/export';
-import { W, H, dibujarPlano, dibujarCapas, grupos } from './lib/render';
+import { W, H, dibujarPlano, dibujarCapas, grupos, recuadrosDe, CENTRO_ROTULO } from './lib/render';
 
 type Pantalla = { k: 'inicio' } | { k: 'nuevo'; id?: string } | { k: 'montando'; id: string } | { k: 'editor'; id: string } | { k: 'ajustes' };
 
@@ -403,6 +403,9 @@ function Editor({ id, salir }: { id: string; salir: () => void }) {
   const [selR, setSelR] = useState<string | null>(null);
   const [zona, setZona] = useState(false);
   const [ocupado, setOcupado] = useState('');
+  // alto del vídeo: arrastrando la barrita de debajo se hace pequeño y las opciones ocupan más pantalla
+  const altoNormal = () => Math.min(window.innerHeight * 0.46, 560);
+  const [altoVisor, setAltoVisor] = useState(() => { const v = +(localStorage.getItem('altoVisor') ?? 0); return v ? Math.min(v, altoNormal()) : altoNormal(); });
   const cv = useRef<HTMLCanvasElement>(null);
   const pl = useRef<Player | null>(null);
   const voz = useRef<AudioBuffer | null>(null);
@@ -451,7 +454,11 @@ function Editor({ id, salir }: { id: string; salir: () => void }) {
       pl.current.onEnd = () => setPlaying(false);
       if (import.meta.env.DEV) (window as any).__player = pl.current;
     } else pl.current.setProject(p);
+    if (verPend.current !== null) { pl.current.seek(verPend.current); verPend.current = null; }
   }, [p, blobs]);
+  /** Lleva el vídeo a ese instante en cuanto el reproductor tenga el último cambio (al recortar un clip). */
+  const verPend = useRef<number | null>(null);
+  const verEn = (x: number) => { verPend.current = x; pl.current?.seek(x); };
 
   useEffect(() => { if (pl.current) { pl.current.zona = zona; pl.current.dibujar(); } }, [zona]);
 
@@ -469,6 +476,39 @@ function Editor({ id, salir }: { id: string; salir: () => void }) {
     setP(q);
     if (guardar) guardarProyecto(q);
   };
+
+  useEffect(() => { if (pl.current) { pl.current.marcado = selR; if (!playing) pl.current.dibujar(); } }, [selR, p]);
+
+  /** Tocar el vídeo: si tocas un texto, lo eliges y lo puedes arrastrar; si no, play/pausa. */
+  function tocarVideo(e: PointerEvent) {
+    const c = cv.current, x = pl.current;
+    if (!c || !x) return;
+    const rc = c.getBoundingClientRect();
+    const px = (e.clientX - rc.left) * c.width / rc.width, py = (e.clientY - rc.top) * c.height / rc.height;
+    const hit = [...recuadrosDe(x.ctx).entries()].reverse().find(([, b]) => px >= b.x0 - 10 && px <= b.x1 + 10 && py >= b.y0 - 10 && py <= b.y1 + 10)?.[0];
+    const el = e.currentTarget as HTMLElement;
+    el.setPointerCapture?.(e.pointerId);
+    const x0 = e.clientX, y0 = e.clientY;
+    let movido = false;
+    const r0 = hit ? rotulosDe(pRef.current!).find((r) => r.id === hit) : undefined;
+    if (hit) { e.preventDefault(); if (playing) { x.pause(); setPlaying(false); } setSel(null); setSelR(hit); }
+    const base = r0?.pos ?? [0, 0];
+    const cy = r0 ? CENTRO_ROTULO[r0.tipo] : 0;
+    const mover = (ev: PointerEvent) => {
+      if (Math.hypot(ev.clientX - x0, ev.clientY - y0) > 6) movido = true;
+      if (!hit || !movido) return;
+      const dx = (ev.clientX - x0) * W / rc.width, dy = (ev.clientY - y0) * H / rc.height;
+      const nx = Math.max(-W * 0.42, Math.min(W * 0.42, base[0] + dx));
+      const ny = Math.max(120 - cy, Math.min(H - 120 - cy, base[1] + dy));
+      cambiar((q) => { const r = conRotulos(q).find((y) => y.id === hit); if (r) r.pos = [Math.round(nx), Math.round(ny)]; }, false);
+    };
+    const soltar = () => {
+      el.removeEventListener('pointermove', mover); el.removeEventListener('pointerup', soltar); el.removeEventListener('pointercancel', soltar);
+      if (hit) { if (movido) cambiar(() => {}, true); }
+      else if (!movido) play();
+    };
+    el.addEventListener('pointermove', mover); el.addEventListener('pointerup', soltar); el.addEventListener('pointercancel', soltar);
+  }
 
   async function play() {
     const x = pl.current!;
@@ -494,9 +534,29 @@ function Editor({ id, salir }: { id: string; salir: () => void }) {
         <span class="suave">{total.toFixed(1)} s</span>
       </div>
       <div class="visor">
-        <canvas ref={cv} onClick={play} />
+        <canvas ref={cv} onPointerDown={tocarVideo} style={{ height: altoVisor + 'px' }} />
         {ocupado && <div class="ocupado">{ocupado}</div>}
       </div>
+      <div class="agarre" title="Arrastra para ver más opciones" onPointerDown={(e) => {
+        const el = e.currentTarget as HTMLElement;
+        el.setPointerCapture(e.pointerId);
+        const y0 = e.clientY, h0 = altoVisor;
+        const min = 110, max = altoNormal();
+        let movido = false, h = h0;
+        const mover = (ev: PointerEvent) => {
+          if (Math.abs(ev.clientY - y0) > 4) movido = true;
+          h = Math.max(min, Math.min(max, h0 + ev.clientY - y0));
+          setAltoVisor(h);
+        };
+        const soltar = () => {
+          el.removeEventListener('pointermove', mover); el.removeEventListener('pointerup', soltar); el.removeEventListener('pointercancel', soltar);
+          if (!movido) h = h0 > min + 20 ? min : max; // un toque: plegar / desplegar
+          setAltoVisor(h);
+          localStorage.setItem('altoVisor', String(Math.round(h)));
+          requestAnimationFrame(() => pl.current?.dibujar());
+        };
+        el.addEventListener('pointermove', mover); el.addEventListener('pointerup', soltar); el.addEventListener('pointercancel', soltar);
+      }}><i /></div>
       <div class="controles">
         <button class="redondo" onClick={play}>{playing ? '❚❚' : '▶'}</button>
         <input type="range" min={0} max={total} step={0.01} value={t} onInput={(e) => { pl.current?.seek(+(e.target as HTMLInputElement).value); }} />
@@ -508,7 +568,7 @@ function Editor({ id, salir }: { id: string; salir: () => void }) {
         {(['planos', 'textos', 'voz', 'musica', 'publicar'] as Tab[]).map((k) => <button class={tab === k && !segSel && !rotSel ? 'on' : ''} onClick={() => { pl.current?.pause(); setPlaying(false); setSel(null); setSelR(null); setTab(k); }}>{{ planos: '🎬 Planos', textos: '✏️ Textos', voz: '🎙 Voz', musica: '🎵 Música', publicar: '🚀 Publicar' }[k]}</button>)}
       </nav>
       <div class="panel">
-        {segSel && <EditarPlano p={p} seg={segSel} t={t} cambiar={cambiar} cerrar={() => setSel(null)} />}
+        {segSel && <EditarPlano p={p} seg={segSel} t={t} cambiar={cambiar} cerrar={() => setSel(null)} blob={blobs.get(segSel.clipId)} verEn={verEn} />}
         {!segSel && rotSel && <EditarRotulo p={p} r={rotSel} t={t} cambiar={cambiar} cerrar={() => setSelR(null)} />}
         {!segSel && !rotSel && <>
         {tab === 'planos' && <PanelPlanos p={p} cambiar={cambiar} recargar={recargar} setOcupado={setOcupado} anadirTexto={() => { let id = ''; cambiar((q) => { id = nuevoTexto(q, t); }); setTimeout(() => setSelR(id)); }} />}
@@ -650,17 +710,23 @@ function PanelVoz({ p, cambiar, vozRef, player, setOcupado }: {
     const buf = await decodificar(blob);
     vozRef.current = buf;
     const off = inicioVoz(buf);
+    // la voz queda guardada YA (aunque luego el móvil cierre la app al crear los subtítulos)
+    cambiar((q) => { q.voz = { offset: off, dur: buf.duration }; q.dicho = undefined; q.palabras = []; });
+    await subtitular(buf);
+  }
+
+  /** Crea los subtítulos y ajusta el vídeo a tu voz (lo que más memoria gasta: va aparte). */
+  async function subtitular(buf: AudioBuffer) {
+    setEstado('Tu voz está guardada ✅ Ahora creo los subtítulos…');
+    // suelta los vídeos y el sonido del reproductor para dejar memoria al transcriptor
+    player.current?.dormir();
     // 16 kHz mono para Whisper
     const oc = new OfflineAudioContext(1, Math.ceil(buf.duration * 16000), 16000);
     const s = oc.createBufferSource(); s.buffer = buf; s.connect(oc.destination); s.start();
     const mono = (await oc.startRendering()).getChannelData(0);
     const dicho = await transcribir(mono, (m) => setEstado(m));
     setEstado('Sincronizando el vídeo con tu voz…');
-    cambiar((q) => {
-      q.voz = { offset: off, dur: buf.duration };
-      q.dicho = dicho;
-      aplicarVoz(q);
-    });
+    cambiar((q) => { q.dicho = dicho; aplicarVoz(q); });
     setEstado('¡Listo! Dale al ▶ para verlo con tu voz y subtítulos.');
   }
 
@@ -688,11 +754,17 @@ function PanelVoz({ p, cambiar, vozRef, player, setOcupado }: {
 
   return (
     <div>
+      <button class={grabando ? 'btn grande rec' : 'btn grande'} onClick={grabar}>{grabando ? '■ Parar y guardar' : '🎙 Grabar voz'}</button>
+      <label class="btn sec subir-audio">📁 Subir nota de voz<input type="file" accept="audio/*,video/*" onChange={(e) => { const f = (e.target as HTMLInputElement).files?.[0]; if (f) procesar(f).catch((er) => setEstado('Error: ' + er.message)); (e.target as HTMLInputElement).value = ''; }} /></label>
+      {estado && <p class="estado">{estado}</p>}
+      {p.voz && !estado && <p class="estado">✅ Tienes una voz guardada ({Math.round(p.voz.dur)} s){p.palabras.length ? ' con subtítulos.' : '.'}</p>}
+      {p.voz && !p.dicho && (!estado || estado.startsWith('Error')) && <button class="btn sec" onClick={async () => {
+        const buf = vozRef.current;
+        if (!buf) { setEstado('No encuentro la voz guardada: grábala otra vez.'); return; }
+        subtitular(buf).catch((er) => setEstado('Error: ' + er.message));
+      }}>🔤 Crear los subtítulos con mi voz</button>}
       <p class="suave">Lee el guion con tu tono normal. No hace falta clavarlo: el vídeo se ajusta a tu voz y lo que improvises sale en los subtítulos.</p>
       <GuionSeguido p={p} cambiar={cambiar} secciones={ORDEN_VOZ.filter((s) => r[s])} />
-      <button class={grabando ? 'btn grande rec' : 'btn grande'} onClick={grabar}>{grabando ? '■ Parar' : '🎙 Grabar voz'}</button>
-      <label class="btn sec subir-audio">📁 Subir nota de voz<input type="file" accept="audio/*,video/*" onChange={(e) => { const f = (e.target as HTMLInputElement).files?.[0]; if (f) procesar(f).catch((er) => setEstado('Error: ' + er.message)); }} /></label>
-      {estado && <p class="estado">{estado}</p>}
       {p.voz && <button class="btn peligro" onClick={() => { vozRef.current = null; cambiar((q) => { q.voz = undefined; q.palabras = []; q.dicho = undefined; }); setOcupado(''); }}>Quitar la voz</button>}
     </div>
   );
@@ -724,7 +796,7 @@ function GuionSeguido({ p, cambiar, secciones }: { p: Project; cambiar: (fn: (q:
   }
   return (
     <div>
-      <textarea class="guion-seguido" rows={14} value={txt} onInput={(e) => editar((e.target as HTMLTextAreaElement).value)} />
+      <textarea class="guion-seguido" rows={9} value={txt} onInput={(e) => editar((e.target as HTMLTextAreaElement).value)} />
       <small class="suave">Cada párrafo es una parte del vídeo (gancho, sitio, local, preparación…). Cambia lo que quieras; deja una línea en blanco entre partes.</small>
       <button class="btn sec" onClick={() => { cambiar((q) => { q.guion = guionPorDefecto(q.info, q.frases); }); setTimeout(() => setVersion((x) => x + 1)); }}>↺ Volver al guion automático</button>
     </div>

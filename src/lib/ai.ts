@@ -105,7 +105,8 @@ export async function clasificar(canvases: (HTMLCanvasElement | OffscreenCanvas)
 let asr: any = null;
 export async function cargarWhisper(p?: Progreso) {
   if (!asr) asr = await pipeline('automatic-speech-recognition', 'onnx-community/whisper-base_timestamped', {
-    dtype: { encoder_model: 'fp32', decoder_model_merged: 'q4' } as any,
+    // en el iPhone, el codificador ligero (q8): con el completo Safari se queda sin memoria y cierra la app
+    dtype: { encoder_model: esIOS ? 'q8' : 'fp32', decoder_model_merged: 'q4' } as any,
     progress_callback: cbDescarga('el transcriptor de voz', p),
   });
   return asr;

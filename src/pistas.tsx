@@ -158,7 +158,108 @@ export function Pistas({ p, t, playing, sel, selR, onSel, onSelR, seek, cambiar 
 }
 
 // ------------------------------------------------------------------ herramientas del clip elegido
-export function EditarPlano({ p, seg, t, cambiar, cerrar }: { p: Project; seg: Segment; t: number; cambiar: Cambiar; cerrar: () => void }) {
+// ------------------------------------------------------------------ el clip entero, para elegir qué trozo sale
+const TIRA = 10; // fotogramas de la tira
+const tiras = new Map<string, string[]>();
+
+/** Fotogramas repartidos por todo el vídeo (se hacen una vez por clip y se guardan). */
+async function hacerTira(clipId: string, blob: Blob, dur: number): Promise<string[]> {
+  const ya = tiras.get(clipId);
+  if (ya) return ya;
+  const u = URL.createObjectURL(blob);
+  const v = document.createElement('video');
+  v.muted = true; v.playsInline = true; v.preload = 'auto'; v.src = u;
+  const out: string[] = [];
+  try {
+    await new Promise<void>((ok, ko) => { v.onloadeddata = () => ok(); v.onerror = () => ko(new Error('vídeo')); setTimeout(() => ko(new Error('tiempo')), 8000); });
+    const c = document.createElement('canvas');
+    const alto = 96;
+    c.height = alto; c.width = Math.max(30, Math.round(alto * (v.videoWidth || 9) / (v.videoHeight || 16)));
+    const ctx = c.getContext('2d')!;
+    for (let i = 0; i < TIRA; i++) {
+      await new Promise<void>((ok) => { v.onseeked = () => ok(); v.currentTime = Math.min(dur - 0.05, (i + 0.5) * dur / TIRA); setTimeout(ok, 1500); });
+      ctx.drawImage(v, 0, 0, c.width, c.height);
+      out.push(c.toDataURL('image/jpeg', 0.6));
+    }
+    tiras.set(clipId, out);
+  } finally {
+    v.removeAttribute('src'); v.load(); URL.revokeObjectURL(u);
+  }
+  return out;
+}
+
+/**
+ * Todo el vídeo original en una tira: el recuadro blanco es el trozo que sale en el montaje.
+ * Arrastra el recuadro para elegir otro momento, o sus bordes para empezar antes/después o acabar antes/después.
+ */
+function Recorte({ p, seg, t, blob, cambiar, verEn }: { p: Project; seg: Segment; t: number; blob?: Blob; cambiar: Cambiar; verEn: (x: number) => void }) {
+  const clip = p.clips.find((c) => c.id === seg.clipId)!;
+  const [fotos, setFotos] = useState<string[]>(() => tiras.get(clip.id) ?? []);
+  const caja = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let vivo = true;
+    setFotos(tiras.get(clip.id) ?? []);
+    if (blob && !tiras.has(clip.id)) hacerTira(clip.id, blob, clip.dur).then((f) => { if (vivo) setFotos(f); }).catch(() => {});
+    return () => { vivo = false; };
+  }, [clip.id, blob]);
+
+  const D = clip.dur;
+  const fin = Math.min(D, seg.start + seg.dur * seg.speed);
+  const ini = inicioDe(p.segments, seg.id);
+  const local = t - ini;
+  const cursor = local >= 0 && local <= seg.dur ? seg.start + local * seg.speed : null;
+  const pct = (x: number) => `${(x / D) * 100}%`;
+
+  function arrastrar(e: PointerEvent, modo: 'mover' | 'ini' | 'fin') {
+    e.stopPropagation(); e.preventDefault();
+    const el = e.currentTarget as HTMLElement;
+    el.setPointerCapture?.(e.pointerId);
+    const ancho = caja.current?.getBoundingClientRect().width || 1;
+    const x0 = e.clientX;
+    const b = { ...seg };
+    const bFin = b.start + b.dur * b.speed;
+    const minLen = MIN * b.speed;
+    // que el vídeo de arriba enseñe el fotograma que estás tocando
+    verEn(modo === 'fin' ? ini + b.dur - 0.04 : ini + 0.01);
+    const mover = (ev: PointerEvent) => {
+      const d = ((ev.clientX - x0) / ancho) * D;
+      let nIni = b.start, nFin = bFin;
+      if (modo === 'mover') { nIni = Math.max(0, Math.min(D - (bFin - b.start), b.start + d)); nFin = nIni + (bFin - b.start); }
+      else if (modo === 'ini') nIni = Math.max(0, Math.min(bFin - minLen, b.start + d));
+      else nFin = Math.max(b.start + minLen, Math.min(D, bFin + d));
+      const nDur = +((nFin - nIni) / b.speed).toFixed(3);
+      cambiar((q) => { const s = q.segments.find((x) => x.id === seg.id); if (s) { s.start = +nIni.toFixed(3); s.dur = nDur; } }, false);
+      if (modo === 'fin') verEn(ini + nDur - 0.04);
+    };
+    const soltar = () => {
+      el.removeEventListener('pointermove', mover); el.removeEventListener('pointerup', soltar); el.removeEventListener('pointercancel', soltar);
+      cambiar(() => {}, true);
+    };
+    el.addEventListener('pointermove', mover); el.addEventListener('pointerup', soltar); el.addEventListener('pointercancel', soltar);
+  }
+
+  return (
+    <div class="tira-clip">
+      <h4>🎞 El vídeo entero ({D.toFixed(1)} s): elige el trozo</h4>
+      <div class="recorte-tira" ref={caja}>
+        <div class="recorte-fotos">
+          {fotos.length ? fotos.map((f) => <img src={f} />) : Array.from({ length: TIRA }, () => <img src={clip.thumb} class="borrosa" />)}
+        </div>
+        <div class="recorte-fuera" style={{ left: 0, width: pct(seg.start) }} />
+        <div class="recorte-fuera" style={{ left: pct(fin), right: 0 }} />
+        <div class="recorte-ventana" style={{ left: pct(seg.start), width: pct(fin - seg.start) }} onPointerDown={(e) => arrastrar(e as any, 'mover')}>
+          <span class="recorte-asa izq" onPointerDown={(e) => arrastrar(e as any, 'ini')} />
+          <span class="recorte-asa der" onPointerDown={(e) => arrastrar(e as any, 'fin')} />
+        </div>
+        {cursor !== null && <div class="recorte-cursor" style={{ left: pct(cursor) }} />}
+      </div>
+      <div class="recorte-datos"><span>Desde {seg.start.toFixed(1)} s</span><b>Sale {seg.dur.toFixed(1)} s</b><span>Hasta {fin.toFixed(1)} s</span></div>
+      <small class="suave">Arrastra el recuadro para elegir otro momento del vídeo, o sus bordes para que empiece o acabe antes o después.</small>
+    </div>
+  );
+}
+
+export function EditarPlano({ p, seg, t, cambiar, cerrar, blob, verEn }: { p: Project; seg: Segment; t: number; cambiar: Cambiar; cerrar: () => void; blob?: Blob; verEn: (x: number) => void }) {
   const clip = p.clips.find((c) => c.id === seg.clipId)!;
   const [encuadre, setEncuadre] = useState(false);
   const mod = (fn: (s: Segment, q: Project) => void) => cambiar((q) => { const s = q.segments.find((x) => x.id === seg.id); if (s) fn(s, q); });
@@ -194,6 +295,8 @@ export function EditarPlano({ p, seg, t, cambiar, cerrar }: { p: Project; seg: S
         <button class="rojo" onClick={() => { cambiar((q) => { q.segments = q.segments.filter((x) => x.id !== seg.id); }); cerrar(); }}>🗑<small>Eliminar</small></button>
       </div>
 
+      <Recorte p={p} seg={seg} t={t} blob={blob} cambiar={cambiar} verEn={verEn} />
+
       <h4>⏱ Duración: {seg.dur.toFixed(1)} s</h4>
       <div class="fila">
         <button class="btn sec" onClick={() => durar(-0.5)}>−0,5</button>
@@ -202,10 +305,6 @@ export function EditarPlano({ p, seg, t, cambiar, cerrar }: { p: Project; seg: S
         <button class="btn sec" disabled={seg.dur >= maxDur - 0.01} onClick={() => durar(0.5)}>+0,5</button>
       </div>
       <small class="suave">También puedes arrastrar los bordes blancos del clip en la línea de tiempo.{seg.dur >= maxDur - 0.01 ? ' Este clip ya no da para más: elige antes la parte del vídeo o ponlo más lento.' : ''}</small>
-
-      <label class="campo"><span>🎞 Qué parte del vídeo ({seg.start.toFixed(1)} s de {clip.dur.toFixed(1)} s)</span>
-        <input type="range" min={0} max={Math.max(0, clip.dur - seg.dur * seg.speed)} step={0.05} value={seg.start}
-          onInput={(e) => mod((s) => { s.start = +(e.target as HTMLInputElement).value; })} /></label>
 
       <label class="campo"><span>🔊 Volumen del sonido del clip: {Math.round(seg.clipVol * 100)} %</span>
         <input type="range" min={0} max={3} step={0.05} value={seg.clipVol} onInput={(e) => mod((s) => { s.clipVol = +(e.target as HTMLInputElement).value; })} /></label>
@@ -273,6 +372,14 @@ export function EditarRotulo({ p, r, t, cambiar, cerrar }: { p: Project; r: Rotu
       {r.tipo === 'comida' && campo('comida', 'Comida')}
       {(r.tipo === 'color' || r.tipo === 'textura' || r.tipo === 'sabor') && campo(r.tipo, NOMBRE_ROTULO[r.tipo])}
       {r.tipo === 'veredicto' && campo('nota', 'Nota')}
+
+      <h4>✋ Posición y tamaño</h4>
+      <small class="suave">Arrastra el texto en el vídeo de arriba para ponerlo donde quieras (si no se ve, mueve el cursor a cuando sale).</small>
+      <label class="campo"><span>Tamaño: {Math.round((r.escala ?? 1) * 100)} %</span>
+        <input type="range" min={0.6} max={1.6} step={0.05} value={r.escala ?? 1}
+          onInput={(e) => cambiar((q) => { const x = conRotulos(q).find((y) => y.id === r.id); if (x) x.escala = +(e.target as HTMLInputElement).value; }, false)}
+          onChange={() => cambiar(() => {}, true)} /></label>
+      {(r.pos || (r.escala ?? 1) !== 1) && <button class="btn sec" onClick={() => mod((x) => { x.pos = undefined; x.escala = undefined; })}>↺ Volver a su sitio y tamaño de siempre</button>}
 
       <h4>⏱ Sale de {a.toFixed(1)} s a {b.toFixed(1)} s ({(b - a).toFixed(1)} s)</h4>
       <div class="fila"><span class="etq">Empieza</span>

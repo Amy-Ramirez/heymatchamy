@@ -3,7 +3,7 @@
 // el iPhone no aguanta un reproductor por clip (se queda sin memoria y cierra la app),
 // y así entre plano y plano no hay negro.
 import type { Project } from '../types';
-import { W, H, dibujarPlano, dibujarCapas, grupos, zonaSegura } from './render';
+import { W, H, dibujarPlano, dibujarCapas, grupos, zonaSegura, recuadrosDe } from './render';
 import { duracionTotal, enInstante } from './autoedit';
 
 interface Hueco { v: HTMLVideoElement; clip: string | null; idx: number }
@@ -28,6 +28,8 @@ export class Player {
   raf = 0;
   zona = false;
   silenciar = false;
+  /** texto elegido en el editor: se marca con un recuadro (solo en la vista previa) */
+  marcado: string | null = null;
   onTime?: (t: number) => void;
   onEnd?: () => void;
   private gs: ReturnType<typeof grupos> = [];
@@ -131,6 +133,13 @@ export class Player {
     c.setTransform(0.5, 0, 0, 0.5, 0, 0);
     dibujarCapas(c, this.p, this.t, this.gs);
     if (this.zona) zonaSegura(c);
+    const b = this.marcado ? recuadrosDe(c).get(this.marcado) : undefined;
+    if (b) {
+      c.save(); c.setTransform(1, 0, 0, 1, 0, 0);
+      c.setLineDash([8, 6]); c.lineWidth = 3; c.strokeStyle = '#fff';
+      c.strokeRect(b.x0 - 6, b.y0 - 6, b.x1 - b.x0 + 12, b.y1 - b.y0 + 12);
+      c.restore();
+    }
   }
 
   seek(t: number) {
@@ -177,6 +186,13 @@ export class Player {
     this.src?.stop(); this.src = null;
     for (const h of this.pool) h.v.pause();
     this.dibujar();
+  }
+
+  /** Suelta los vídeos y el sonido (para dejar memoria a otra tarea pesada). Se recargan solos al volver a usarlo. */
+  dormir() {
+    this.pause();
+    this.mezcla = null;
+    for (const h of this.pool) { h.v.removeAttribute('src'); h.v.load(); h.clip = null; h.idx = -1; }
   }
 
   destruir() {
