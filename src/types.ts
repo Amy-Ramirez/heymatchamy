@@ -25,6 +25,12 @@ export interface FrameInfo {
   green: number;   // proporción de píxeles "verde matcha"
   face: number;    // 0..1 cara visible (tamaño y confianza)
   cats: Record<Cat, number>; // probabilidad por categoría (CLIP)
+  /** centro de la cara más grande (0..1 del ancho/alto), para encuadrar */
+  fx?: number; fy?: number;
+  /** centro de lo verde (el matcha), para encuadrar los planos de bebida */
+  gx?: number; gy?: number;
+  /** huella de color 4×4 (RGB): sirve para no repetir planos casi iguales */
+  firma?: number[];
 }
 
 export interface AudioWin { t: number; dur: number; rms: number; laugh: number; speech: number }
@@ -49,7 +55,7 @@ export interface ClipInfo {
   soloGraciosa?: boolean;
 }
 
-export type Zoom = 'in' | 'out' | 'golpe' | 'fijo';
+export type Zoom = 'in' | 'out' | 'golpe' | 'fijo' | 'paneo';
 
 export interface Segment {
   id: string;
@@ -62,8 +68,16 @@ export interface Segment {
   focus: [number, number];
   crop: number;   // 1 = sin recorte extra; 1.4 = acercar hacia el foco
   bw: boolean;
-  clipVol: number; // volumen del sonido original
+  clipVol: number; // volumen del sonido original (0..3; 1 = tal cual)
+  /** punto a encuadrar (cara o matcha), 0..1 del clip; si está, manda sobre focus */
+  sujeto?: [number, number];
 }
+
+/** Punto de la línea de tiempo pegado a un plano: si el plano se mueve o cambia de duración, el texto va con él. */
+export interface Ancla { seg: string; off: number; t: number }
+export type TipoRotulo = 'gancho' | 'lugar' | 'comida' | 'color' | 'textura' | 'sabor' | 'veredicto' | 'libre';
+/** Un texto en pantalla (pista de textos del editor). */
+export interface Rotulo { id: string; tipo: TipoRotulo; texto?: string; a: Ancla; b: Ancla }
 
 export interface Word { w: string; a: number; b: number }
 
@@ -101,10 +115,14 @@ export interface Project {
   tomasCands: { clipId: string; start: number; dur: number; score: number }[];
   /** true cuando el vídeo ya está montado y se puede abrir en el editor. */
   analizado: boolean;
-  /** Vídeos ya guardados en el móvil que faltan por analizar (permite reanudar). */
-  /** copiando: aún se está guardando en la app (si la app se cierra antes, ese vídeo se perdió). */
   /** versión del montaje automático con la que se hizo (para rehacer los de versiones viejas) */
   plantilla?: number;
+  /** Textos en pantalla con su momento (si no están, se ponen solos según las secciones). */
+  rotulos?: Rotulo[];
+  /** true si has movido o cambiado algún texto a mano (entonces no se recolocan solos). */
+  rotulosEditados?: boolean;
+  /** Vídeos ya guardados en el móvil que faltan por analizar (permite reanudar).
+   *  copiando: aún se está guardando en la app (si la app se cierra antes, ese vídeo se perdió). */
   pendientes?: { id: string; name: string; soloGraciosa?: boolean; copiando?: boolean }[];
   /** Vídeos que no se pudieron leer. */
   fallidos?: string[];

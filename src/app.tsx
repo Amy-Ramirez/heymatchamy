@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import type { Cat, Info, Project, Segment, SectionId, Word, Zoom } from './types';
+import type { Cat, Info, Project, Segment, SectionId, Word } from './types';
 import { SECCIONES } from './types';
 import { guardarProyecto, cargarProyecto, listarProyectos, borrarProyecto, guardarArchivo, cargarArchivo, actualizarProyecto, borrarArchivo } from './lib/db';
 import { anadirVideos, arrancar, esperarFin, pantallaEncendida, recuperar, suscribir, type Estado } from './lib/trabajo';
@@ -8,6 +8,8 @@ import { ESTILOS } from './lib/musica';
 import { montar, candidatasTomas, segTomas, uid, rangos, ajustarSecciones, duracionTotal, mejoresVentanas, PLANTILLA_V } from './lib/autoedit';
 import { guionPorDefecto, ideasGancho, alinear, duracionesDesdeVoz, textoPublicacion, ORDEN_VOZ, type Red } from './lib/guion';
 import { Player } from './lib/player';
+import { Pistas, EditarPlano, EditarRotulo, nuevoTexto, type Cambiar } from './pistas';
+import { rotulosDe, normalizar } from './lib/rotulos';
 import { aplicarSugerencia, sugerir } from './lib/sugerencias';
 import { mezclar, decodificar, inicioVoz, MUSICA0 } from './lib/audio';
 import { transcribir } from './lib/ai';
@@ -364,6 +366,7 @@ function Montando({ id, listo, volver }: { id: string; listo: () => void; volver
       await actualizarProyecto(id, (q) => {
         q.tomasCands = candidatasTomas(q.clips);
         q.segments = montar(q);
+        q.rotulos = undefined; q.rotulosEditados = false;
         q.guion = guionPorDefecto(q.info, q.frases);
         q.musica ??= { ...MUSICA0, semilla: Math.floor(Math.random() * 1000) };
         q.analizado = true;
@@ -397,6 +400,7 @@ function Editor({ id, salir }: { id: string; salir: () => void }) {
   const [t, setT] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [sel, setSel] = useState<string | null>(null);
+  const [selR, setSelR] = useState<string | null>(null);
   const [zona, setZona] = useState(false);
   const [ocupado, setOcupado] = useState('');
   const cv = useRef<HTMLCanvasElement>(null);
@@ -413,6 +417,7 @@ function Editor({ id, salir }: { id: string; salir: () => void }) {
         pr = (await actualizarProyecto(id, (q) => {
           aplicarSugerencia(q, sugerir(q)); // textos más largos (solo los que no has cambiado tú)
           q.segments = montar(q);
+          q.rotulos = undefined; q.rotulosEditados = false;
           if (/volver|pruebo ahora/i.test(q.guion.veredicto ?? '')) q.guion.veredicto = guionPorDefecto(q.info, q.frases).veredicto;
           aplicarVoz(q);
         })) ?? pr;
@@ -450,14 +455,20 @@ function Editor({ id, salir }: { id: string; salir: () => void }) {
 
   useEffect(() => { if (pl.current) { pl.current.zona = zona; pl.current.dibujar(); } }, [zona]);
 
-  function cambiar(fn: (q: Project) => void) {
-    if (!p) return;
-    const q: Project = JSON.parse(JSON.stringify(p));
+  // siempre sobre la última versión (al arrastrar llegan muchos cambios seguidos)
+  const pRef = useRef<Project | null>(null);
+  pRef.current = p;
+  const cambiar: Cambiar = (fn, guardar = true) => {
+    const actual = pRef.current;
+    if (!actual) return;
+    const q: Project = JSON.parse(JSON.stringify(actual));
     fn(q);
     q.editado = Date.now();
+    if (q.rotulos) normalizar(q.segments, q.rotulos);
+    pRef.current = q;
     setP(q);
-    guardarProyecto(q);
-  }
+    if (guardar) guardarProyecto(q);
+  };
 
   async function play() {
     const x = pl.current!;
@@ -473,6 +484,7 @@ function Editor({ id, salir }: { id: string; salir: () => void }) {
   if (!p) return <div class="pant centro"><p>Cargando…</p></div>;
   const total = duracionTotal(p.segments);
   const segSel = p.segments.find((s) => s.id === sel) ?? null;
+  const rotSel = rotulosDe(p).find((r) => r.id === selR) ?? null;
 
   return (
     <div class="editor">
@@ -490,43 +502,29 @@ function Editor({ id, salir }: { id: string; salir: () => void }) {
         <input type="range" min={0} max={total} step={0.01} value={t} onInput={(e) => { pl.current?.seek(+(e.target as HTMLInputElement).value); }} />
         <button class={zona ? 'mini on' : 'mini'} title="Zona segura" onClick={() => setZona(!zona)}>▣</button>
       </div>
-      <Linea p={p} t={t} sel={sel} onSel={(sid, ini) => { setSel(sid); setTab('planos'); pl.current?.seek(ini + 0.01); }} />
+      <Pistas p={p} t={t} playing={playing} sel={sel} selR={selR} cambiar={cambiar}
+        onSel={setSel} onSelR={setSelR} seek={(x) => pl.current?.seek(x)} />
       <nav class="tabs">
-        {(['planos', 'textos', 'voz', 'musica', 'publicar'] as Tab[]).map((k) => <button class={tab === k ? 'on' : ''} onClick={() => { pl.current?.pause(); setPlaying(false); setTab(k); }}>{{ planos: '🎬 Planos', textos: '✏️ Textos', voz: '🎙 Voz', musica: '🎵 Música', publicar: '🚀 Publicar' }[k]}</button>)}
+        {(['planos', 'textos', 'voz', 'musica', 'publicar'] as Tab[]).map((k) => <button class={tab === k && !segSel && !rotSel ? 'on' : ''} onClick={() => { pl.current?.pause(); setPlaying(false); setSel(null); setSelR(null); setTab(k); }}>{{ planos: '🎬 Planos', textos: '✏️ Textos', voz: '🎙 Voz', musica: '🎵 Música', publicar: '🚀 Publicar' }[k]}</button>)}
       </nav>
       <div class="panel">
-        {tab === 'planos' && <PanelPlanos p={p} seg={segSel} cambiar={cambiar} recargar={recargar} setOcupado={setOcupado} />}
-        {tab === 'textos' && <PanelTextos p={p} cambiar={cambiar} />}
+        {segSel && <EditarPlano p={p} seg={segSel} t={t} cambiar={cambiar} cerrar={() => setSel(null)} />}
+        {!segSel && rotSel && <EditarRotulo p={p} r={rotSel} t={t} cambiar={cambiar} cerrar={() => setSelR(null)} />}
+        {!segSel && !rotSel && <>
+        {tab === 'planos' && <PanelPlanos p={p} cambiar={cambiar} recargar={recargar} setOcupado={setOcupado} anadirTexto={() => { let id = ''; cambiar((q) => { id = nuevoTexto(q, t); }); setTimeout(() => setSelR(id)); }} />}
+        {tab === 'textos' && <PanelTextos p={p} cambiar={cambiar} anadirTexto={() => { let id = ''; cambiar((q) => { id = nuevoTexto(q, t); }); setTimeout(() => setSelR(id)); }} />}
         {tab === 'voz' && <PanelVoz p={p} cambiar={cambiar} vozRef={voz} player={pl} setOcupado={setOcupado} />}
         {tab === 'musica' && <PanelMusica p={p} cambiar={cambiar} propia={propia} />}
         {tab === 'publicar' && <PanelPublicar p={p} blobs={blobs} voz={voz.current} propia={propia.current} cambiar={cambiar} />}
+        </>}
       </div>
     </div>
   );
 }
 
-function Linea({ p, t, sel, onSel }: { p: Project; t: number; sel: string | null; onSel: (id: string, ini: number) => void }) {
-  const total = duracionTotal(p.segments);
-  const clips = new Map(p.clips.map((c) => [c.id, c]));
-  let ini = 0;
-  return (
-    <div class="linea">
-      <div class="cursor" style={{ left: `${(t / total) * 100}%` }} />
-      {p.segments.map((s) => {
-        const a = ini; ini += s.dur;
-        const sec = SECCIONES.find((x) => x.id === s.section)!;
-        return (
-          <div key={s.id} class={sel === s.id ? 'seg on' : 'seg'} style={{ flexGrow: s.dur, borderTopColor: sec.color }} onClick={() => onSel(s.id, a)}>
-            <img src={clips.get(s.clipId)?.thumb} style={{ filter: s.bw ? 'grayscale(1)' : '' }} />
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
 // ------------------------------------------------------------------ Planos
-function PanelPlanos({ p, seg, cambiar, recargar, setOcupado }: { p: Project; seg: Segment | null; cambiar: (fn: (q: Project) => void) => void; recargar: () => Promise<Project | undefined>; setOcupado: (s: string) => void }) {
+function PanelPlanos({ p, cambiar, recargar, setOcupado, anadirTexto }: { p: Project; cambiar: Cambiar; recargar: () => Promise<Project | undefined>; setOcupado: (s: string) => void; anadirTexto: () => void }) {
+  const seg: Segment | null = null;
   const r = rangos(p.segments);
   const [recorte, setRecorte] = useState<{ blob: Blob; clipId: string; inicial?: { start: number; dur: number } } | null>(null);
   const [elegir, setElegir] = useState(false);
@@ -564,14 +562,14 @@ function PanelPlanos({ p, seg, cambiar, recargar, setOcupado }: { p: Project; se
     setElegir(false);
     if (b) setRecorte({ blob: b, clipId, inicial: p.graciosa?.clipId === clipId ? p.graciosa : undefined });
   }
-  const mod = (fn: (s: Segment, q: Project) => void) => cambiar((q) => { const s = q.segments.find((x) => x.id === seg!.id); if (s) fn(s, q); });
   return (
     <div>
       <div class="leyenda">{SECCIONES.filter((s) => r[s.id]).map((s) => <span><i style={{ background: s.color }} />{s.nombre}</span>)}</div>
       {!seg && (
         <div class="acciones">
-          <p class="suave">Toca un plano de la línea de tiempo para cambiarlo.</p>
-          <button class="btn sec" onClick={() => cambiar((q) => { q.segments = montar(q); aplicarVoz(q); })}>🔀 Rehacer el montaje</button>
+          <p class="suave">Toca un clip en la línea de tiempo para alargarlo, acortarlo, quitarlo, cambiar su volumen o su efecto. Desliza la línea para moverte por el vídeo.</p>
+          <button class="btn sec" onClick={anadirTexto}>➕ Añadir texto aquí</button>
+          <button class="btn sec" onClick={() => cambiar((q) => { q.segments = montar(q); q.rotulos = undefined; q.rotulosEditados = false; aplicarVoz(q); })}>🔀 Rehacer el montaje automático</button>
           {!p.graciosa && <button class="btn sec" disabled={p.tomasCands.length < 2} onClick={() => cambiar((q) => {
             q.tomasIdx = (q.tomasIdx + 1) % q.tomasCands.length;
             q.segments = q.segments.filter((s) => s.section !== 'tomas');
@@ -585,7 +583,6 @@ function PanelPlanos({ p, seg, cambiar, recargar, setOcupado }: { p: Project; se
             <div class="galeria">{p.clips.map((c) => <img src={c.thumb} class={p.graciosa?.clipId === c.id ? 'on' : ''} onClick={() => graciosaDe(c.id)} />)}</div>
           </div>}
           <label class="btn sec subir-audio">➕ Añadir otro vídeo<input type="file" accept="video/*" onChange={(e) => { const f = (e.target as HTMLInputElement).files?.[0]; if (f) anadir(f); (e.target as HTMLInputElement).value = ''; }} /></label>
-          <p class="suave">Para quitar o recortar un vídeo, tócalo en la línea de tiempo.</p>
         </div>
       )}
       {recorte && <Recortador blob={recorte.blob} inicial={recorte.inicial} cancelar={() => setRecorte(null)} listo={(start, dur) => {
@@ -597,61 +594,20 @@ function PanelPlanos({ p, seg, cambiar, recargar, setOcupado }: { p: Project; se
           const s = segTomas(q); if (s) q.segments.push(s);
         });
       }} />}
-      {seg && <EditarPlano p={p} seg={seg} mod={mod} cambiar={cambiar} />}
-    </div>
-  );
-}
-
-function EditarPlano({ p, seg, mod, cambiar }: { p: Project; seg: Segment; mod: (fn: (s: Segment, q: Project) => void) => void; cambiar: (fn: (q: Project) => void) => void }) {
-  const clip = p.clips.find((c) => c.id === seg.clipId)!;
-  const maxStart = Math.max(0, clip.dur - seg.dur * seg.speed);
-  return (
-    <div class="editar">
-      <div class="fila">
-        <b>{SECCIONES.find((x) => x.id === seg.section)?.nombre}</b>
-        <select value={seg.section} onChange={(e) => mod((s) => { s.section = (e.target as HTMLSelectElement).value as SectionId; })}>
-          {SECCIONES.map((x) => <option value={x.id}>{x.nombre}</option>)}
-        </select>
-      </div>
-      <label class="campo"><span>Momento del clip ({seg.start.toFixed(1)} s)</span>
-        <input type="range" min={0} max={maxStart} step={0.05} value={seg.start} onInput={(e) => mod((s) => { s.start = +(e.target as HTMLInputElement).value; })} /></label>
-      <label class="campo"><span>Duración ({seg.dur.toFixed(1)} s)</span>
-        <input type="range" min={0.5} max={seg.section === 'tomas' ? Math.max(4, Math.min(10, clip.dur)) : 4} step={0.1} value={seg.dur} onInput={(e) => mod((s) => { s.dur = +(e.target as HTMLInputElement).value; if (s.start + s.dur * s.speed > clip.dur) s.start = Math.max(0, clip.dur - s.dur * s.speed); })} /></label>
-      <label class="campo"><span>Encuadre vertical</span>
-        <input type="range" min={0} max={1} step={0.05} value={seg.focus[1]} onInput={(e) => mod((s) => { s.focus = [s.focus[0], +(e.target as HTMLInputElement).value]; })} /></label>
-      <label class="campo"><span>Encuadre horizontal</span>
-        <input type="range" min={0} max={1} step={0.05} value={seg.focus[0]} onInput={(e) => mod((s) => { s.focus = [+(e.target as HTMLInputElement).value, s.focus[1]]; })} /></label>
-      <label class="campo"><span>Acercar ({seg.crop.toFixed(2)}x)</span>
-        <input type="range" min={1} max={2} step={0.05} value={seg.crop} onInput={(e) => mod((s) => { s.crop = +(e.target as HTMLInputElement).value; })} /></label>
-      <div class="chips">
-        {(['in', 'out', 'golpe', 'fijo'] as Zoom[]).map((z) => <button class={seg.zoom === z ? 'chip on' : 'chip'} onClick={() => mod((s) => { s.zoom = z; })}>{{ in: 'Zoom ↗', out: 'Zoom ↘', golpe: 'Golpe', fijo: 'Fijo' }[z]}</button>)}
-      </div>
-      <div class="chips">
-        {[1, 0.6].map((v) => <button class={seg.speed === v ? 'chip on' : 'chip'} onClick={() => mod((s) => { s.speed = v; if (s.start + s.dur * v > clip.dur) s.start = Math.max(0, clip.dur - s.dur * v); })}>{v === 1 ? 'Velocidad normal' : 'Cámara lenta'}</button>)}
-        <button class={seg.bw ? 'chip on' : 'chip'} onClick={() => mod((s) => { s.bw = !s.bw; })}>Blanco y negro</button>
-        <button class={seg.clipVol > 0.5 ? 'chip on' : 'chip'} onClick={() => mod((s) => { s.clipVol = s.clipVol > 0.5 ? 0.15 : 1; })}>🔊 Sonido original</button>
-      </div>
-      <h4>Cambiar por otro clip</h4>
-      <div class="galeria">
-        {p.clips.map((c) => (
-          <img src={c.thumb} class={c.id === seg.clipId ? 'on' : ''} onClick={() => mod((s) => { s.clipId = c.id; s.start = Math.min(s.start, Math.max(0, c.dur - s.dur * s.speed)); })} />
-        ))}
-      </div>
-      <div class="fila">
-        <button class="btn sec" onClick={() => cambiar((q) => { const i = q.segments.findIndex((x) => x.id === seg.id); if (i > 0) [q.segments[i - 1], q.segments[i]] = [q.segments[i], q.segments[i - 1]]; })}>◀ Mover</button>
-        <button class="btn sec" onClick={() => cambiar((q) => { const i = q.segments.findIndex((x) => x.id === seg.id); if (i < q.segments.length - 1) [q.segments[i + 1], q.segments[i]] = [q.segments[i], q.segments[i + 1]]; })}>Mover ▶</button>
-        <button class="btn sec" onClick={() => cambiar((q) => { const i = q.segments.findIndex((x) => x.id === seg.id); q.segments.splice(i + 1, 0, { ...seg, id: uid() }); })}>Duplicar</button>
-        <button class="btn peligro" onClick={() => cambiar((q) => { q.segments = q.segments.filter((x) => x.id !== seg.id); })}>Quitar</button>
-      </div>
     </div>
   );
 }
 
 // ------------------------------------------------------------------ Textos
-function PanelTextos({ p, cambiar }: { p: Project; cambiar: (fn: (q: Project) => void) => void }) {
+function PanelTextos({ p, cambiar, anadirTexto }: { p: Project; cambiar: Cambiar; anadirTexto: () => void }) {
   const set = (k: keyof Info, v: any) => cambiar((q) => { (q.info as any)[k] = v; });
   return (
     <div>
+      <p class="suave">Los textos están en la pista de abajo de la línea de tiempo: tócalos para elegir cuándo salen y en qué clips, o arrastra sus bordes.</p>
+      <div class="fila">
+        <button class="btn sec" onClick={anadirTexto}>➕ Añadir texto</button>
+        {p.rotulosEditados && <button class="btn sec" onClick={() => cambiar((q) => { q.rotulos = undefined; q.rotulosEditados = false; })}>↺ Textos automáticos</button>}
+      </div>
       <label class="campo"><span>Gancho (primer segundo, máx. 7 palabras)</span>
         <input value={p.info.gancho} onInput={(e) => set('gancho', (e.target as HTMLInputElement).value)} placeholder="Escribe o elige una idea" /></label>
       <div class="chips">{ideasGancho(p.info, p.ganchos).slice(0, 8).map((g) => <button class="chip" onClick={() => set('gancho', g)}>{g}</button>)}</div>
@@ -783,6 +739,7 @@ export function aplicarVoz(q: Project) {
   const fin = dicho.length ? dicho[dicho.length - 1].b : q.voz.dur - q.voz.offset;
   ajustarSecciones(q, duracionesDesdeVoz(q, inicios, fin));
   q.palabras = subs as Word[];
+  if (!q.rotulosEditados) q.rotulos = undefined; // los textos automáticos se recolocan con la voz
 }
 
 // ------------------------------------------------------------------ Música

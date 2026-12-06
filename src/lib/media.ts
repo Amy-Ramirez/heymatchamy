@@ -33,7 +33,7 @@ export async function* fotogramas(a: Abierto, tiempos: number[], ancho = 224) {
  * todos los anteriores hasta el clave, así que esto es 10–30 veces más rápido.
  * Devuelve null si el navegador no puede (entonces se usa el método normal).
  */
-export async function fotogramasClave(a: Abierto, tiempos: number[], ancho = 224): Promise<{ t: number; c: HTMLCanvasElement }[] | null> {
+export async function fotogramasClave(a: Abierto, tiempos: number[], ancho = 224): Promise<{ t: number; c: HTMLCanvasElement; mov?: number }[] | null> {
   let dec: VideoDecoder | null = null;
   try {
     if (typeof VideoDecoder === 'undefined') return null;
@@ -48,31 +48,55 @@ export async function fotogramasClave(a: Abierto, tiempos: number[], ancho = 224
     }
     // muy pocos fotogramas clave (algunos vídeos solo tienen uno): mejor el método normal
     if (paquetes.length < Math.min(3, tiempos.length)) return null;
-    let ultimo: VideoFrame | null = null;
+    let salida: VideoFrame[] = [];
     let fallo: unknown = null;
-    dec = new VideoDecoder({ output: (f) => { ultimo?.close(); ultimo = f; }, error: (e) => { fallo = e; } });
+    dec = new VideoDecoder({ output: (f) => { salida.push(f); }, error: (e) => { fallo = e; } });
     dec.configure(cfg);
-    const out: { t: number; c: HTMLCanvasElement }[] = [];
+    const out: { t: number; c: HTMLCanvasElement; mov?: number }[] = [];
     const rot = a.video.rotation;
     const gira = rot === 90 || rot === 270;
-    for (const p of paquetes) {
-      dec.decode(p.toEncodedVideoChunk());
-      await dec.flush();
-      if (fallo) throw fallo;
-      const f = ultimo as VideoFrame | null;
-      ultimo = null;
-      if (!f) continue;
+    const pintar = (f: VideoFrame, ancho2: number) => {
       const fw = f.displayWidth, fh = f.displayHeight;
       const dw = gira ? fh : fw, dh = gira ? fw : fh;
       const c = document.createElement('canvas');
-      c.width = ancho; c.height = Math.max(1, Math.round(ancho * dh / dw));
+      c.width = ancho2; c.height = Math.max(1, Math.round(ancho2 * dh / dw));
       const x = c.getContext('2d', { willReadFrequently: true })!;
       x.translate(c.width / 2, c.height / 2);
       x.rotate((rot * Math.PI) / 180);
       const w = gira ? c.height : c.width, h = gira ? c.width : c.height;
       x.drawImage(f, -w / 2, -h / 2, w, h);
-      f.close();
-      out.push({ t: p.timestamp, c });
+      return c;
+    };
+    const gris = (c: HTMLCanvasElement) => {
+      const d = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data;
+      const g = new Float32Array(d.length / 4);
+      for (let i = 0; i < g.length; i++) g[i] = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
+      return g;
+    };
+    for (const p of paquetes) {
+      // el fotograma clave y ~0,15 s después: la diferencia dice cuánto se mueve de verdad la escena
+      dec.decode(p.toEncodedVideoChunk());
+      let q: EncodedPacket | null = p;
+      for (let k = 0; k < 4 && q; k++) {
+        q = await sink.getNextPacket(q);
+        if (q && !q.type.startsWith('key')) dec.decode(q.toEncodedVideoChunk()); else break;
+      }
+      await dec.flush();
+      if (fallo) throw fallo;
+      const fs = salida.sort((x, y) => x.timestamp - y.timestamp);
+      salida = [];
+      if (!fs.length) continue;
+      const f0 = fs[0], f1 = fs[fs.length - 1];
+      const c = pintar(f0, ancho);
+      let mov: number | undefined;
+      if (f1 !== f0) {
+        const g0 = gris(pintar(f0, 48)), g1 = gris(pintar(f1, 48));
+        let s = 0;
+        for (let i = 0; i < g0.length; i++) s += Math.abs(g0[i] - g1[i]);
+        mov = Math.min(1, s / g0.length / 60); // ~0,15 típico; >0,3 = mucho movimiento
+      }
+      for (const f of fs) f.close();
+      out.push({ t: p.timestamp, c, mov });
     }
     return out.length ? out : null;
   } catch (e) {

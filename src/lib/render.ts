@@ -1,6 +1,7 @@
 // Dibuja un fotograma del vídeo final. Lo usan la vista previa y la exportación (mismo resultado).
-import type { Project, Segment, Word } from '../types';
+import type { Project, Rotulo, Segment, Word } from '../types';
 import { rangos } from './autoedit';
+import { rangoRotulo, rotulosDe } from './rotulos';
 
 export const W = 1080, H = 1920;
 export const ZS = { x0: 120, x1: 900, y0: 250, y1: 1250 }; // zona segura TikTok + Reels
@@ -20,6 +21,7 @@ export function zoomEn(seg: Segment, local: number) {
     case 'in': return 1 + 0.1 * e;
     case 'out': return 1.12 - 0.12 * e;
     case 'golpe': return 1.16;
+    case 'paneo': return 1.18;
     default: return 1;
   }
 }
@@ -29,8 +31,20 @@ export function dibujarPlano(ctx: Ctx, img: CanvasImageSource, iw: number, ih: n
   const z = zoomEn(seg, local) * seg.crop;
   const escala = Math.max(W / iw, H / ih) * z;
   const dw = iw * escala, dh = ih * escala;
-  const x = (W - dw) * seg.focus[0];
-  const y = (H - dh) * seg.focus[1];
+  const c01 = (v: number) => Math.max(0, Math.min(1, v));
+  let fx = seg.focus[0], fy = seg.focus[1];
+  if (seg.sujeto) {
+    // encuadre: la cara o el matcha queda centrado (un poco por encima del centro, donde se mira)
+    if (dw > W + 1) fx = c01((seg.sujeto[0] * dw - 0.5 * W) / (dw - W));
+    if (dh > H + 1) fy = c01((seg.sujeto[1] * dh - 0.42 * H) / (dh - H));
+  }
+  if (seg.zoom === 'paneo') {
+    // barrido lateral suave (para enseñar el local)
+    const k = seg.dur > 0 ? Math.min(1, local / seg.dur) : 0;
+    fx = c01(fx - 0.35 + 0.7 * (k * k * (3 - 2 * k)));
+  }
+  const x = (W - dw) * fx;
+  const y = (H - dh) * fy;
   ctx.save();
   if (tieneFiltro) ctx.filter = seg.bw ? 'grayscale(1) contrast(1.15)' : 'saturate(1.12) contrast(1.05)';
   ctx.drawImage(img, x, y, dw, dh);
@@ -206,6 +220,31 @@ function tarjetaVeredicto(ctx: Ctx, p: Project, t: number, ini: number) {
   });
 }
 
+function tarjetaLibre(ctx: Ctx, txt: string, t: number, ini: number) {
+  if (!txt.trim()) return;
+  pop(ctx, t, ini, CX, 720, () => {
+    const { px, ls } = ajustar(ctx, txt.toUpperCase(), 70, ZS.x1 - ZS.x0 - 70, 3);
+    const alto = ls.length * px * 1.1;
+    const y = 720 - alto / 2;
+    caja(ctx, ZS.x0 + 6, y - 30, ZS.x1 - 6, y + alto + 24, CREMA);
+    ctx.fillStyle = VERDE_OSC; ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.font = f(px);
+    ls.forEach((l, k) => ctx.fillText(l, CX, y + k * px * 1.1));
+  });
+}
+
+function dibujarRotulo(ctx: Ctx, p: Project, r: Rotulo, t: number, ini: number) {
+  switch (r.tipo) {
+    case 'gancho': return tarjetaGancho(ctx, p, t, ini);
+    case 'lugar': return tarjetaLugar(ctx, p, t, ini);
+    case 'comida': return tarjetaComida(ctx, p, t, ini);
+    case 'color': return tarjetaFicha(ctx, p, t, ini, 0);
+    case 'textura': return tarjetaFicha(ctx, p, t, ini, 1);
+    case 'sabor': return tarjetaFicha(ctx, p, t, ini, 2);
+    case 'veredicto': return tarjetaVeredicto(ctx, p, t, ini);
+    case 'libre': return tarjetaLibre(ctx, r.texto ?? '', t, ini);
+  }
+}
+
 // ------------------------------------------------------------------ subtítulos palabra a palabra
 export function grupos(ws: Word[]): Word[][] {
   const out: Word[][] = [];
@@ -256,25 +295,14 @@ export function zonaSegura(ctx: Ctx) {
 /** Superposiciones (textos, tarjetas, subtítulos) para el instante t. */
 export function dibujarCapas(ctx: Ctx, p: Project, t: number, gs: Word[][]) {
   const r = rangos(p.segments);
-  const en = (k: keyof typeof r) => { const x = r[k]; return x && t >= x[0] && t < x[1] ? x[0] : null; };
-  let ini: number | null;
-  if ((ini = en('gancho')) !== null) tarjetaGancho(ctx, p, t, ini);
-  if ((ini = en('lugar')) !== null) tarjetaLugar(ctx, p, t, ini);
-  if ((ini = en('comida')) !== null) tarjetaComida(ctx, p, t, ini);
-  if ((ini = en('ficha')) !== null) {
-    // solo los puntos de la ficha que tienen texto, repartidos a partes iguales
-    const items = [0, 1, 2].filter((k) => p.info[FICHA[k].k]);
-    if (items.length) {
-      const [a, b] = r.ficha!;
-      const j = Math.min(items.length - 1, Math.floor(((t - a) / (b - a)) * items.length));
-      tarjetaFicha(ctx, p, t, a + j * (b - a) / items.length, items[j]);
-    }
-  }
-  if ((ini = en('veredicto')) !== null) tarjetaVeredicto(ctx, p, t, ini);
   // la parte graciosa va limpia: solo la imagen en blanco y negro, sin textos ni subtítulos
-  if (en('tomas') !== null) return;
-  if (p.subsOn && gs.length) {
-    const y = en('lugar') !== null ? 1190 : 1120;
-    subtitulos(ctx, gs, t, y);
+  if (r.tomas && t >= r.tomas[0] && t < r.tomas[1]) return;
+  let conLugar = false;
+  for (const ro of rotulosDe(p)) {
+    const [a, b] = rangoRotulo(p.segments, ro);
+    if (t < a || t >= b) continue;
+    dibujarRotulo(ctx, p, ro, t, a);
+    if (ro.tipo === 'lugar') conLugar = true;
   }
+  if (p.subsOn && gs.length) subtitulos(ctx, gs, t, conLugar ? 1190 : 1120);
 }

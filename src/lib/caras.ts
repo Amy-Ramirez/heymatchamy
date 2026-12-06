@@ -15,17 +15,18 @@ export async function cargarCaras() {
   return det;
 }
 
-/** 0..1 según lo grande y clara que se ve la cara más grande del fotograma. */
-export async function caraEn(c: HTMLCanvasElement): Promise<number> {
+/** s: 0..1 según lo grande y clara que se ve la cara más grande; x, y: su centro (0..1). */
+export async function caraEn(c: HTMLCanvasElement): Promise<{ s: number; x?: number; y?: number }> {
   const d = await cargarCaras();
   const r = d.detect(c);
-  let mejor = 0;
+  let mejor: { s: number; x?: number; y?: number } = { s: 0 };
   for (const f of r.detections) {
     const b = f.boundingBox;
     if (!b) continue;
     const area = (b.width * b.height) / (c.width * c.height);
     const conf = f.categories[0]?.score ?? 0.5;
-    mejor = Math.max(mejor, Math.min(1, Math.sqrt(area) * 3.2) * conf);
+    const s = Math.min(1, Math.sqrt(area) * 3.2) * conf;
+    if (s > mejor.s) mejor = { s, x: (b.originX + b.width / 2) / c.width, y: (b.originY + b.height / 2) / c.height };
   }
   return mejor;
 }

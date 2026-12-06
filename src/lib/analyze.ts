@@ -9,7 +9,7 @@ function rasgosImagen(c: HTMLCanvasElement, prev: Uint8ClampedArray | null) {
   const { width: w, height: h } = c;
   const d = ctx.getImageData(0, 0, w, h).data;
   let lum = 0, green = 0, lap = 0, mot = 0, n = 0;
-  let gh = 0, gs = 0, gl = 0;
+  let gh = 0, gs = 0, gl = 0, gx = 0, gy = 0;
   const L = new Float32Array(w * h);
   for (let i = 0, p = 0; i < d.length; i += 4, p++) {
     const r = d[i], g = d[i + 1], b = d[i + 2];
@@ -24,6 +24,7 @@ function rasgosImagen(c: HTMLCanvasElement, prev: Uint8ClampedArray | null) {
       const dl = (mx - mn) / 255, ll = (mx + mn) / 510;
       const hh = 60 * (((b - r) / Math.max(1, mx - mn)) + 2);
       gh += hh; gs += dl / Math.max(1e-3, 1 - Math.abs(2 * ll - 1)); gl += ll;
+      gx += p % w; gy += Math.floor(p / w);
     }
     if (prev) mot += Math.abs(l - (0.299 * prev[i] + 0.587 * prev[i + 1] + 0.114 * prev[i + 2]));
     n++;
@@ -32,7 +33,18 @@ function rasgosImagen(c: HTMLCanvasElement, prev: Uint8ClampedArray | null) {
     const p = y * w + x;
     lap += Math.abs(4 * L[p] - L[p - 1] - L[p + 1] - L[p - w] - L[p + w]);
   }
+  // huella de color 4×4 para reconocer planos casi iguales
+  const firma: number[] = [];
+  for (let by = 0; by < 4; by++) for (let bx = 0; bx < 4; bx++) {
+    let r = 0, g = 0, b = 0, k = 0;
+    for (let y = Math.floor(by * h / 4); y < Math.floor((by + 1) * h / 4); y += 3) for (let x = Math.floor(bx * w / 4); x < Math.floor((bx + 1) * w / 4); x += 3) {
+      const i = (y * w + x) * 4; r += d[i]; g += d[i + 1]; b += d[i + 2]; k++;
+    }
+    firma.push(Math.round(r / Math.max(1, k)), Math.round(g / Math.max(1, k)), Math.round(b / Math.max(1, k)));
+  }
   return {
+    firma,
+    centroVerde: green > n * 0.01 ? [gx / green / w, gy / green / h] as [number, number] : null,
     bright: lum / n / 255,
     green: green / n,
     sharp: Math.min(1, lap / ((w * h) / 4) / 30),
@@ -68,10 +80,10 @@ function pesoGrupo(g: string, f: FrameInfo): number {
 export async function analizarClip(id: string, name: string, blob: Blob, p?: Progreso): Promise<ClipInfo> {
   const a = await abrir(blob);
   const t0 = performance.now();
-  // 3–8 fotogramas: suficiente para saber qué sale, y la mitad que antes en clips largos
-  const n = Math.max(3, Math.min(8, Math.round(a.dur / 2.5)));
+  // un fotograma cada ~1,5 s (3–10): suficiente para saber qué pasa en cada momento del clip
+  const n = Math.max(3, Math.min(10, Math.round(a.dur / 1.5)));
   const tiempos = Array.from({ length: n }, (_, i) => Math.min(a.dur - 0.05, (i + 0.5) * a.dur / n));
-  let lista = await fotogramasClave(a, tiempos);
+  let lista: { t: number; c: HTMLCanvasElement; mov?: number }[] | null = await fotogramasClave(a, tiempos);
   if (!lista) {
     lista = [];
     let i = 0;
@@ -92,7 +104,12 @@ export async function analizarClip(id: string, name: string, blob: Blob, p?: Pro
     const r = rasgosImagen(c, prev);
     prev = new Uint8ClampedArray(r.data);
     hsl.push(r.hsl);
-    frames.push({ t, sharp: r.sharp, bright: r.bright, motion: r.motion, green: r.green, face: await caraEn(c), cats: {} as FrameInfo['cats'] });
+    const cara = await caraEn(c);
+    const mov = lista.find((x) => x.c === c)?.mov;
+    frames.push({
+      t, sharp: r.sharp, bright: r.bright, motion: mov ?? r.motion, green: r.green, face: cara.s, cats: {} as FrameInfo['cats'],
+      fx: cara.x, fy: cara.y, gx: r.centroVerde?.[0], gy: r.centroVerde?.[1], firma: r.firma,
+    });
   }
   const mitad = lista[Math.floor(lista.length / 2)]?.c;
   const thumb = mitad ? miniatura(mitad) : '';

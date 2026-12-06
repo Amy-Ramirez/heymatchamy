@@ -3,51 +3,6 @@ import type { Cat, ClipInfo, FrameInfo, Project, Segment, SectionId, Zoom } from
 
 export const uid = () => Math.random().toString(36).slice(2, 10);
 
-interface Hueco {
-  section: SectionId; cats: Cat[]; dur: number; zoom: Zoom; speed?: number; movimiento?: 'bueno' | 'malo';
-  /** solo entra si hay un plano que de verdad sea de eso (si no, se salta) */
-  minimo?: number;
-  /** de un clip distinto a los ya usados en la sección (para que se vea el local entero, no el mismo rincón) */
-  distinto?: boolean;
-  /** premia lo que se mueve y llama la atención (vertidos, el matcha en movimiento) */
-  llamativo?: boolean;
-}
-
-// Plantilla de ~26 s + la parte graciosa. Ritmo variado como en los vídeos que funcionan:
-// planos rápidos (0,5–0,8 s) para el local y los detalles, y planos largos para el vertido a cámara lenta,
-// el sorbo y el veredicto. Al grabar la voz, cada sección se estira o encoge entera (se mantiene el ritmo).
-const PLANTILLA: Hueco[] = [
-  // GANCHO: lo más llamativo primero y dos flashes rápidos
-  { section: 'gancho', cats: ['vertido', 'matcha'], dur: 1.5, zoom: 'in', movimiento: 'bueno', llamativo: true },
-  { section: 'gancho', cats: ['matcha', 'arte', 'interior'], dur: 0.5, zoom: 'golpe', llamativo: true, distinto: true, minimo: 0.15 },
-  { section: 'gancho', cats: ['persona', 'matcha'], dur: 0.6, zoom: 'golpe', llamativo: true, distinto: true, minimo: 0.15 },
-  // LUGAR: la fachada con el nombre y el precio
-  { section: 'lugar', cats: ['fachada'], dur: 1.8, zoom: 'in', distinto: true },
-  { section: 'lugar', cats: ['carta', 'fachada'], dur: 0.9, zoom: 'golpe', distinto: true, minimo: 0.15 },
-  // AMBIENTE: montaje rápido del local, cada plano de un vídeo distinto
-  { section: 'ambiente', cats: ['interior', 'arte'], dur: 1.1, zoom: 'in', distinto: true },
-  { section: 'ambiente', cats: ['arte', 'interior'], dur: 0.6, zoom: 'golpe', distinto: true, minimo: 0.16 },
-  { section: 'ambiente', cats: ['interior', 'fachada'], dur: 0.7, zoom: 'out', distinto: true, minimo: 0.16 },
-  { section: 'ambiente', cats: ['interior', 'arte'], dur: 0.6, zoom: 'golpe', distinto: true, minimo: 0.16 },
-  { section: 'ambiente', cats: ['interior', 'arte', 'fachada'], dur: 1.0, zoom: 'in', distinto: true, minimo: 0.16 },
-  // PREPARACIÓN: detalles rápidos y el vertido a cámara lenta (el plano estrella)
-  { section: 'preparacion', cats: ['preparacion'], dur: 1.1, zoom: 'in', movimiento: 'bueno' },
-  { section: 'preparacion', cats: ['preparacion', 'vertido'], dur: 0.7, zoom: 'golpe', movimiento: 'bueno', distinto: true },
-  { section: 'preparacion', cats: ['vertido', 'preparacion'], dur: 2.4, zoom: 'in', speed: 0.5, movimiento: 'bueno', llamativo: true },
-  // SORBO
-  { section: 'sorbo', cats: ['persona'], dur: 1.7, zoom: 'in' },
-  { section: 'sorbo', cats: ['persona'], dur: 0.8, zoom: 'golpe', distinto: true },
-  // FICHA: planos del matcha alternando cerca / lejos
-  { section: 'ficha', cats: ['matcha', 'vertido'], dur: 1.3, zoom: 'in' },
-  { section: 'ficha', cats: ['matcha', 'persona'], dur: 0.8, zoom: 'golpe', distinto: true },
-  { section: 'ficha', cats: ['matcha', 'vertido'], dur: 1.5, zoom: 'out' },
-  { section: 'ficha', cats: ['matcha', 'arte'], dur: 0.7, zoom: 'golpe', distinto: true },
-  { section: 'ficha', cats: ['matcha', 'persona'], dur: 1.4, zoom: 'in' },
-  // COMIDA: solo si de verdad hay planos de comida
-  { section: 'comida', cats: ['comida'], dur: 1.3, zoom: 'in', minimo: 0.22 },
-  { section: 'comida', cats: ['comida'], dur: 0.8, zoom: 'golpe', minimo: 0.22, distinto: true },
-  { section: 'veredicto', cats: ['persona', 'matcha'], dur: 2.6, zoom: 'out' },
-];
 export const DUR_TOMAS = 3.2;
 
 function calidad(f: FrameInfo) {
@@ -155,44 +110,176 @@ export function segTomas(p: Project): Segment | null {
   return { id: uid(), clipId: t.clipId, section: 'tomas', start: t.start, dur: t.dur, speed: 1, zoom: 'fijo', focus: [0.5, 0.45], crop: 1, bw: true, clipVol: 1 };
 }
 
-export const PLANTILLA_V = 2;
+export const PLANTILLA_V = 3;
+
+/*
+ * Montaje como lo haría una editora:
+ * - Cada plano sale de un "momento" del clip (lo que de verdad pasa ahí) y dura lo que dura esa acción,
+ *   dentro de unos márgenes por sección (nada de flashes de medio segundo ni planos eternos).
+ * - Solo entra lo que aporta: si un plano no se ve claro (borroso, oscuro, no se sabe qué es), no se usa.
+ *   Las secciones sin material bueno se saltan (salvo el gancho y el veredicto).
+ * - Sin repetidos: cada vídeo se usa una vez (salvo que tenga dos momentos distintos) y no entran dos
+ *   planos casi iguales aunque sean de vídeos distintos.
+ * - Encuadre en la cara o en el matcha. Efectos solo donde suman: cámara lenta en vertidos y batidos,
+ *   acercamiento suave en planos quietos, barrido para enseñar el local, alejamiento en el veredicto.
+ * - Dentro de cada sección, los planos van en el orden en que los grabaste (se entiende mejor).
+ */
+interface Plan {
+  section: SectionId; cats: Cat[];
+  n: number;            // planos como mucho
+  min: number; max: number; // duración de cada plano (s)
+  total?: number;       // duración mínima de la sección (para que dé tiempo a leer los textos)
+  obligatorio?: boolean;
+  accion?: boolean;     // aquí pasa algo (preparar, verter): cámara lenta si se mueve mucho
+  llamativo?: boolean;  // lo que más entra por los ojos
+  umbral?: number;      // calidad mínima para entrar
+}
+const PLAN: Plan[] = [
+  { section: 'gancho', cats: ['vertido', 'matcha', 'preparacion'], n: 1, min: 1.5, max: 2.2, obligatorio: true, llamativo: true, accion: true },
+  { section: 'lugar', cats: ['fachada', 'carta'], n: 2, min: 1.2, max: 2.2, total: 2.4 },
+  { section: 'ambiente', cats: ['interior', 'arte'], n: 4, min: 1.0, max: 1.7, umbral: 0.16 },
+  { section: 'preparacion', cats: ['preparacion', 'vertido'], n: 3, min: 1.2, max: 2.6, accion: true, umbral: 0.15 },
+  { section: 'sorbo', cats: ['persona'], n: 2, min: 1.4, max: 2.4, total: 1.8, umbral: 0.18 },
+  { section: 'ficha', cats: ['matcha', 'vertido'], n: 3, min: 1.5, max: 2.2, total: 5.1 },
+  { section: 'comida', cats: ['comida'], n: 2, min: 1.1, max: 1.9, umbral: 0.22 },
+  { section: 'veredicto', cats: ['persona', 'matcha'], n: 1, min: 2.3, max: 3.0, obligatorio: true },
+];
+
+interface Momento {
+  clip: ClipInfo; a: number; b: number; score: number; mov: number;
+  mejor: FrameInfo; frames: FrameInfo[];
+}
+
+/** Tramos de un clip donde se ve claramente lo que pide la sección. */
+function momentos(c: ClipInfo, cats: Cat[]): Momento[] {
+  const fs = [...c.frames].sort((x, y) => x.t - y.t);
+  if (!fs.length) return [];
+  const paso = c.dur / fs.length;
+  const sc = fs.map((f) => puntoCat(f, cats));
+  const tope = Math.max(...sc);
+  if (tope < 0.08) return [];
+  const out: Momento[] = [];
+  let i = 0;
+  while (i < fs.length) {
+    if (sc[i] < Math.max(0.08, tope * 0.6)) { i++; continue; }
+    let j = i;
+    while (j + 1 < fs.length && sc[j + 1] >= Math.max(0.08, tope * 0.6)) j++;
+    const run = fs.slice(i, j + 1);
+    const k = run.reduce((m, _, x) => (sc[i + x] > sc[i + m] ? x : m), 0);
+    out.push({
+      clip: c, a: Math.max(0, run[0].t - paso / 2), b: Math.min(c.dur, run[run.length - 1].t + paso / 2),
+      score: sc[i + k] * (1 + 0.12 * (j - i)), mov: run.reduce((s, f) => s + f.motion, 0) / run.length,
+      mejor: run[k], frames: run,
+    });
+    i = j + 1;
+  }
+  return out;
+}
+
+/** ¿Dos planos casi iguales? (misma huella de color). Sin huella, solo se evita el mismo tramo del mismo vídeo. */
+function parecidos(x: FrameInfo, y: FrameInfo) {
+  if (x.firma && y.firma) {
+    let d = 0;
+    for (let i = 0; i < x.firma.length; i++) d += Math.abs(x.firma[i] - y.firma[i]);
+    return d / x.firma.length < 16;
+  }
+  // vídeos analizados con la versión anterior (sin huella): lo que se ve, la luz y el verde casi iguales
+  const ks = Object.keys(x.cats) as Cat[];
+  let xy = 0, xx = 0, yy = 0;
+  for (const k of ks) { xy += x.cats[k] * y.cats[k]; xx += x.cats[k] ** 2; yy += y.cats[k] ** 2; }
+  const cos = xy / Math.sqrt(xx * yy || 1);
+  return cos > 0.985 && Math.abs(x.bright - y.bright) < 0.035 && Math.abs(x.green - y.green) < 0.015 && Math.abs((x.face ?? 0) - (y.face ?? 0)) < 0.15;
+}
 
 export function montar(p: Project): Segment[] {
   p.plantilla = PLANTILLA_V;
   const usado: Usado = new Map();
+  const vistos: FrameInfo[] = [];      // fotogramas de los planos ya elegidos
+  const veces = new Map<string, number>();
   const tomas = p.graciosa ?? p.tomasCands[p.tomasIdx];
   if (tomas) usado.set(tomas.clipId, [[tomas.start, tomas.start + tomas.dur]]);
   const clips = p.clips.filter((c) => !c.soloGraciosa);
+  const orden = new Map(p.clips.map((c, i) => [c.id, i]));
   const segs: Segment[] = [];
-  const enSeccion = new Map<SectionId, Set<string>>();
-  for (const h of PLANTILLA) {
-    const speed = h.speed ?? 1;
-    let vs = mejoresVentanas(clips, h.cats, h.dur * speed, usado, h.movimiento, h.llamativo);
-    // nunca dos planos seguidos del mismo vídeo (parece un salto), y en las secciones "distinto", vídeos nuevos
-    const ya = new Set(h.distinto ? enSeccion.get(h.section) ?? [] : []);
-    const previo = segs[segs.length - 1]?.clipId;
-    if (previo) ya.add(previo);
-    const otros = vs.filter((x) => !ya.has(x.clip.id));
-    if (otros.length && otros[0].score >= (vs[0]?.score ?? 0) * 0.5) vs = otros;
-    let v = vs[0];
-    if (h.minimo !== undefined) { if (!v || v.score < h.minimo) continue; }
-    else if (!v) v = mejoresVentanas(clips, ['matcha', 'persona', 'interior'], h.dur * speed, usado)[0];
-    if (!v) continue;
-    const disp = v.clip.dur - v.start;
-    const sp = Math.max(0.5, Math.min(speed, disp / h.dur));
-    const f = framesEn(v.clip, v.start, v.start + h.dur * sp)[0];
-    // foco: hacia el matcha si es un plano de bebida (aprox. centro algo bajo)
-    const focus: [number, number] = h.cats[0] === 'persona' ? [0.5, 0.35] : [0.5, f && f.green > 0.05 ? 0.55 : 0.5];
-    segs.push({
-      id: uid(), clipId: v.clip.id, section: h.section, start: v.start, dur: h.dur, speed: sp, zoom: h.zoom,
-      // en la preparación se oye un poco más el sonido real (batidor, vertido): el "ASMR" engancha
-      focus, crop: h.section === 'ficha' ? 1.15 : 1, bw: false, clipVol: h.section === 'preparacion' && sp > 0.95 ? 0.4 : 0.15,
+
+  for (const pl of PLAN) {
+    const cands = clips.flatMap((c) => momentos(c, pl.cats))
+      .map((m) => {
+        let s = m.score;
+        if (pl.llamativo) s *= 1 + Math.min(0.6, m.mov * 1.5) + Math.min(0.3, m.mejor.green * 3);
+        if (pl.accion) s *= 1 + Math.min(0.4, m.mov);
+        else s *= 1 - Math.min(0.4, Math.max(0, m.mov - 0.35)); // planos movidos/temblorosos, peor
+        if (pl.cats[0] === 'persona') s *= 1 + 0.15 * Math.log2(1 + segundosCara(m.clip));
+        s *= Math.pow(0.45, veces.get(m.clip.id) ?? 0); // cada vídeo, mejor una sola vez
+        return { m, s };
+      })
+      .sort((x, y) => y.s - x.s);
+    const elegidos: { m: Momento; dur: number; start: number; speed: number }[] = [];
+    // segunda pasada (solo si la sección se queda corta para leer sus textos): algo menos exigente
+    for (const relajado of [false, true]) {
+    if (relajado && (!pl.total || elegidos.reduce((a, e) => a + e.dur, 0) >= pl.total * 0.9)) break;
+    for (const { m, s } of cands) {
+      if (elegidos.length >= pl.n) break;
+      if (elegidos.some((e) => e.m === m)) continue;
+      const primero = !elegidos.length && !segs.some((x) => x.section === pl.section);
+      // solo lo que aporta: un mínimo de calidad, y los planos de más tienen que estar a la altura del primero
+      const minimo = Math.max(pl.umbral ?? 0.12, elegidos.length && !relajado ? elegidos[0].m.score * 0.55 : 0);
+      if (s < minimo && !(pl.obligatorio && primero)) continue;
+      if (!relajado && elegidos.some((e) => e.m.clip.id === m.clip.id)) continue;
+      if (vistos.some((f) => m.frames.some((g) => g !== f && parecidos(f, g)))) continue;
+      // duración según lo que pasa: un plano quieto se "lee" enseguida; uno con acción dura lo que la acción;
+      // y los mejores planos se quedan un poco más
+      const natural = m.b - m.a;
+      const intensidad = Math.min(1, m.mov / 0.3);
+      const calidadRel = elegidos.length ? Math.min(1, s / (elegidos[0].m.score || s)) : 1;
+      let dur = pl.min + (pl.max - pl.min) * Math.min(1, 0.2 + 0.55 * intensidad + 0.25 * calidadRel);
+      dur = Math.max(pl.min, Math.min(dur, natural, pl.max));
+      let speed = 1;
+      if (pl.accion && m.mov > 0.18 && m.mejor.cats.vertido > 0.22) speed = 0.5;                       // vertido: cámara lenta
+      else if (pl.section === 'preparacion' && natural > pl.max * 2 && m.mov < 0.2) speed = 1.5;       // acción larga y lenta: acelerar
+      if (dur * speed > m.clip.dur - 0.05) { dur = (m.clip.dur - 0.05) / speed; if (dur < pl.min * 0.8 && !(pl.obligatorio && primero)) continue; }
+      // empieza un poco antes del mejor momento, sin salirse del clip
+      let start = Math.max(0, Math.min(m.clip.dur - dur * speed - 0.02, m.mejor.t - dur * speed * 0.4));
+      if (solapa(usado, m.clip.id, start, start + dur * speed)) continue;
+      if (elegidos.some((e) => e.m.clip.id === m.clip.id && start < e.start + e.dur * e.speed + 0.3 && start + dur * speed > e.start - 0.3)) continue;
+      elegidos.push({ m, dur, start, speed });
+    }
+    }
+    if (!elegidos.length) continue;
+    // que dé tiempo a leer: si la sección se queda corta, se alargan sus planos (si el clip da para ello)
+    const suma = elegidos.reduce((a, e) => a + e.dur, 0);
+    if (pl.total && suma < pl.total) {
+      const f = pl.total / suma;
+      for (const e of elegidos) {
+        const cabe = (e.m.clip.dur - e.start) / e.speed;
+        e.dur = Math.min(e.dur * f, Math.max(e.dur, cabe), pl.max * 1.3);
+      }
+    }
+    elegidos.sort((x, y) => (orden.get(x.m.clip.id)! - orden.get(y.m.clip.id)!) || x.start - y.start);
+    elegidos.forEach((e, k) => {
+      const f = e.m.mejor;
+      const persona = pl.cats[0] === 'persona' || (f.face ?? 0) > 0.45;
+      const sujeto: [number, number] | undefined = persona && f.fx !== undefined ? [f.fx, f.fy!]
+        : !persona && f.gx !== undefined && f.green > 0.03 ? [f.gx, f.gy!] : undefined;
+      const quieto = e.m.mov < 0.2;
+      const ancho = pl.section === 'ambiente' || pl.section === 'lugar';
+      const zoom: Zoom = pl.section === 'veredicto' ? 'out'
+        : e.speed !== 1 ? 'fijo'
+        : !quieto ? 'fijo'
+        : ancho && k % 2 === 1 ? 'paneo'
+        : k % 2 === 1 ? 'golpe' : 'in';
+      segs.push({
+        id: uid(), clipId: e.m.clip.id, section: pl.section, start: +e.start.toFixed(3), dur: +e.dur.toFixed(3), speed: e.speed, zoom,
+        focus: [0.5, persona ? 0.35 : 0.5], crop: sujeto ? 1.06 : 1, bw: false, sujeto,
+        // en la preparación se oye un poco el sonido real (batidor, vertido): el "ASMR" engancha
+        clipVol: pl.section === 'preparacion' && e.speed === 1 ? 0.4 : 0.15,
+      });
+      const u = usado.get(e.m.clip.id) ?? [];
+      u.push([e.start, e.start + e.dur * e.speed]);
+      usado.set(e.m.clip.id, u);
+      veces.set(e.m.clip.id, (veces.get(e.m.clip.id) ?? 0) + 1);
+      vistos.push(...e.m.frames);
     });
-    const u = usado.get(v.clip.id) ?? [];
-    u.push([v.start, v.start + h.dur * sp]);
-    usado.set(v.clip.id, u);
-    if (!enSeccion.has(h.section)) enSeccion.set(h.section, new Set());
-    enSeccion.get(h.section)!.add(v.clip.id);
   }
   const t = segTomas(p);
   if (t) segs.push(t);

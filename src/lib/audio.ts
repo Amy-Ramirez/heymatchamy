@@ -40,6 +40,10 @@ export async function mezclar(
 ): Promise<AudioBuffer> {
   const total = duracionTotal(p.segments);
   const off = new OfflineAudioContext(2, Math.ceil(total * SR) + 1, SR);
+  // limitador final: puedes subir mucho el sonido de un clip (p. ej. la parte graciosa) sin que se distorsione
+  const salida = off.createDynamicsCompressor();
+  salida.threshold.value = -2; salida.knee.value = 2; salida.ratio.value = 20; salida.attack.value = 0.002; salida.release.value = 0.12;
+  salida.connect(off.destination);
   const abiertos = new Map<string, Abierto>();
   const ultimo = new Map<string, number>();
   p.segments.forEach((s, k) => ultimo.set(s.clipId, k));
@@ -61,7 +65,7 @@ export async function mezclar(
           g.gain.linearRampToValueAtTime(s.clipVol, t + 0.04);
           g.gain.setValueAtTime(s.clipVol, Math.max(t + 0.04, t + s.dur - 0.05));
           g.gain.linearRampToValueAtTime(0, t + s.dur);
-          n.connect(g).connect(off.destination);
+          n.connect(g).connect(salida);
           n.start(t, 0, s.dur);
         }
       }
@@ -80,7 +84,7 @@ export async function mezclar(
     hp.type = 'highpass'; hp.frequency.value = 80;
     const g = off.createGain();
     g.gain.value = 1.6;
-    n.connect(hp).connect(comp).connect(g).connect(off.destination);
+    n.connect(hp).connect(comp).connect(g).connect(salida);
     const r = rangos(p.segments);
     const finVoz = r.tomas ? r.tomas[0] : total;
     n.start(0, p.voz.offset, Math.max(0, finVoz));
@@ -119,7 +123,7 @@ export async function mezclar(
     }
     g.gain.setValueAtTime(alto, Math.max(0.5, finMus - 0.45));
     g.gain.linearRampToValueAtTime(0, finMus);
-    n.connect(g).connect(off.destination);
+    n.connect(g).connect(salida);
     n.start(0);
     n.stop(finMus + 0.05);
   }
@@ -134,8 +138,17 @@ export async function mezclar(
     g.gain.linearRampToValueAtTime(0.22, a + 0.01);
     g.gain.setValueAtTime(0.22, a + 0.4);
     g.gain.linearRampToValueAtTime(0, a + 0.42);
-    o.connect(g).connect(off.destination);
+    o.connect(g).connect(salida);
     o.start(a); o.stop(a + 0.45);
   }
-  return off.startRendering();
+  const buf = await off.startRendering();
+  // recorte suave de los picos que se escapen al limitador (si subes mucho un clip, que no cruja)
+  for (let c = 0; c < buf.numberOfChannels; c++) {
+    const d = buf.getChannelData(c);
+    for (let i = 0; i < d.length; i++) {
+      const v = d[i], av = Math.abs(v);
+      if (av > 0.9) d[i] = Math.sign(v) * (0.9 + 0.09 * Math.tanh((av - 0.9) / 0.09));
+    }
+  }
+  return buf;
 }

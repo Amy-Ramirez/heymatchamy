@@ -128,3 +128,32 @@ textarea { resize: vertical; }
 .btn.tiktok { background: #111; color: #fff; }
 .btn.insta { background: linear-gradient(45deg, #f58529, #dd2a7b, #8134af); color: #fff; }
 .guion-seguido { font-size: 17px; line-height: 1.55; padding: 14px; }
+
+/* Editor tipo CapCut: línea de tiempo con cursor fijo en el centro */
+.pistas-caja { position: relative; background: #111; padding: 6px 0 4px; }
+.pistas { overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+.pistas::-webkit-scrollbar { display: none; }
+.pistas-dentro { position: relative; box-sizing: content-box; }
+.pista-video { display: flex; height: 58px; gap: 2px; }
+.clip { position: relative; flex: 0 0 auto; height: 100%; border-top: 4px solid; border-radius: 6px; background-size: auto 100%; background-repeat: repeat-x; background-color: #333; cursor: pointer; box-sizing: border-box; overflow: visible; }
+.clip.on { outline: 3px solid #fff; z-index: 2; }
+.clip-dur { position: absolute; left: 4px; bottom: 3px; font-size: 10px; font-weight: 700; color: #fff; text-shadow: 0 1px 2px #000; white-space: nowrap; pointer-events: none; }
+.tirador { position: absolute; top: -4px; bottom: 0; width: 18px; background: #fff; z-index: 3; touch-action: none; cursor: ew-resize; display: flex; align-items: center; justify-content: center; }
+.tirador::after { content: ''; width: 3px; height: 18px; border-radius: 2px; background: #111; }
+.tirador.izq { left: -18px; border-radius: 6px 0 0 6px; }
+.tirador.der { right: -18px; border-radius: 0 6px 6px 0; }
+.pista-textos { position: relative; height: 30px; margin-top: 6px; }
+.texto { position: absolute; top: 0; height: 26px; background: #e9b949; color: #2a2100; border-radius: 6px; font-size: 11px; font-weight: 700; display: flex; align-items: center; padding: 0 6px; box-sizing: border-box; cursor: pointer; white-space: nowrap; }
+.texto span { overflow: hidden; text-overflow: ellipsis; }
+.texto.on { outline: 3px solid #fff; z-index: 2; }
+.texto .tirador { top: 0; }
+.cabezal { position: absolute; left: 50%; top: 0; bottom: 18px; width: 2px; margin-left: -1px; background: #fff; box-shadow: 0 0 4px rgba(0,0,0,.6); pointer-events: none; z-index: 5; }
+.tiempo { text-align: center; color: #bbb; font-size: 11px; height: 14px; }
+.herramientas h4 { margin: 14px 0 6px; }
+.botonera { display: flex; gap: 6px; margin: 8px 0; }
+.botonera button { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; border: 1px solid var(--borde); background: var(--tarjeta); color: var(--tinta); border-radius: 12px; padding: 8px 2px; font-size: 18px; cursor: pointer; }
+.botonera button small { font-size: 11px; font-weight: 600; }
+.botonera button.rojo { color: #b8433a; }
+.botonera button:disabled { opacity: .4; }
+.etq { font-size: 13px; color: var(--suave); width: 56px; flex: 0 0 auto; }
+.herramientas .fila .btn { font-size: 13px; padding: 9px 4px; }
