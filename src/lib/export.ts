@@ -3,7 +3,7 @@ import { Output, Mp4OutputFormat, BufferTarget, CanvasSource, AudioBufferSource,
 import { registerAacEncoder } from '@mediabunny/aac-encoder';
 import type { Project } from '../types';
 import { abrir, type Abierto } from './media';
-import { W, H, dibujarPlano, dibujarCapas, grupos } from './render';
+import { W, H, dibujarPlano, dibujarCapas, grupos, dibujarPortada } from './render';
 import { duracionTotal } from './autoedit';
 
 export const FPS = 30;
@@ -67,6 +67,20 @@ export async function exportar(
     if (ultimo.get(s.clipId) === si) { a.input.dispose?.(); abiertos.delete(s.clipId); }
   }
   for (const a of abiertos.values()) a.input.dispose?.();
+  // la portada, un instante al final: así puedes elegirla como portada en TikTok
+  const po = p.portada;
+  const bp = po?.enVideo ? blobs.get(po.clipId) : undefined;
+  if (po && bp) {
+    const a = await abrir(bp);
+    try {
+      const sink = new CanvasSink(a.video, { width: Math.min(a.w, 1440), poolSize: 1 });
+      for await (const wc of sink.canvasesAtTimestamps([Math.min(a.dur - 0.05, po.t)])) {
+        if (wc) dibujarPortada(ctx, wc.canvas as CanvasImageSource, wc.canvas.width, wc.canvas.height, p, po.titulo ?? p.info.lugar,
+          p.segments.find((s) => s.clipId === po.clipId)?.sujeto);
+      }
+      for (let k = 0; k < 3; k++) { await video.add((n + k) / FPS, 1 / FPS); }
+    } finally { a.input.dispose?.(); }
+  }
   video.close();
   prog(0.96, 'Añadiendo el audio…');
   await audio.add(mezcla);

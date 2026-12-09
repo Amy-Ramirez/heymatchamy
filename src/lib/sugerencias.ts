@@ -33,41 +33,9 @@ const BEBIDA: Record<string, string> = {
   latte: 'Matcha latte', solo: 'Matcha ceremonial batido', fresa: 'Strawberry matcha latte', crema: 'Matcha latte con cold foam',
   frappe: 'Matcha frappé', tonica: 'Matcha tonic', coco: 'Matcha latte con coco',
 };
-const TEXTURA: Record<string, [string, string]> = { // [helado, caliente]
-  latte: ['Ligera y sedosa', 'Cremosa, con microespuma'],
-  solo: ['Con espumita fina', 'Con espumita fina'],
-  fresa: ['Cremosa, con la fresa en el fondo', 'Cremosa'],
-  crema: ['Muy cremosa por la espuma de arriba', 'Muy cremosa'],
-  frappe: ['Granizada y espesa', 'Granizada y espesa'],
-  tonica: ['Ligera y con burbujas', 'Ligera y con burbujas'],
-  coco: ['Cremosa y suave', 'Cremosa y suave'],
-};
-const SABOR: Record<string, string> = {
-  latte: 'Suave y equilibrado', solo: 'Intenso y umami, un pelín amargo', fresa: 'Dulce y afrutado',
-  crema: 'Dulce y cremoso', frappe: 'Dulce, casi de postre', tonica: 'Refrescante y cítrico', coco: 'Suave, con toque de coco',
-};
-const SABOR_FRASE: Record<string, string> = {
-  latte: 'está muy equilibrado: se nota el matcha sin que amargue',
-  solo: 'sabe a matcha de verdad, intenso y con ese punto umami',
-  fresa: 'mezcla genial el dulzor de la fresa con el matcha',
-  crema: 'es súper cremoso, casi como un postre',
-  frappe: 'es fresquito y dulce, ideal para el calor',
-  tonica: 'es refrescante y diferente, con burbujas y un toque cítrico',
-  coco: 'es suave y el coco le queda muy bien',
-};
 const COMIDA: Record<string, string> = {
   croissant: 'un croissant', tarta: 'una tarta', galleta: 'una cookie', tostada: 'una tostada', tortitas: 'unas tortitas',
   japones: 'dulces japoneses', bowl: 'un bowl', bollo: 'un bollo dulce', sandwich: 'un sándwich',
-};
-const LOCAL: Record<string, string> = {
-  minimalista: 'El local es minimalista y súper cuidado',
-  plantas: 'El local está lleno de plantas',
-  japones: 'Tiene un rollo japonés muy auténtico',
-  acogedor: 'El sitio es pequeñito y muy acogedor',
-  industrial: 'Tiene un estilo industrial muy chulo',
-  luminoso: 'Es muy luminoso, con mucha luz natural',
-  galeria: 'Es a la vez una galería de arte',
-  rosa: 'Todo es en tonos pastel, muy cuqui',
 };
 const BONITOS = ['minimalista', 'plantas', 'japones', 'luminoso', 'galeria', 'rosa'];
 
@@ -116,10 +84,7 @@ export function sugerir(p: Project): Sugerencia {
     if (arte) bebida += ' con latte art';
   }
 
-  // ---- ficha
   const color = colorDe(p, tipo, r, w);
-  const textura = tipo ? TEXTURA[tipo][helado ? 0 : 1] : '';
-  const sabor = tipo ? SABOR[tipo] : '';
 
   // ---- comida
   const comidas = hay('comida', 0.6) ? top(r.comida).filter(([, v], k) => k === 0 ? v > 0.2 : v > 0.3).slice(0, 2).map(([o]) => COMIDA[o]) : [];
@@ -130,25 +95,9 @@ export function sugerir(p: Project): Sugerencia {
   const terraza = hay('fuera', 0.5) && (r.fuera?.terraza ?? 0) > 0.55;
   const prep = hay('prep', 0.5) ? top(r.prep).filter(([o, v]) => v > 0.3 && o !== 'maquina').map(([o]) => o) : [];
 
-  const frasesDest: string[] = [];
-  if (prep.includes('batidor')) frasesDest.push('Lo baten a mano con el batidor de bambú, delante de ti.');
-  else if (prep.includes('bascula')) frasesDest.push('Pesan el matcha al gramo, con mucha precisión.');
-  else if (prep.includes('vertido')) frasesDest.push('El vertido del matcha sobre la leche es hipnótico.');
-  if (estilos[0]) frasesDest.push(LOCAL[estilos[0]] + (terraza ? ', y además tiene terraza.' : '.'));
-  else if (terraza) frasesDest.push('Tiene una terraza muy agradable.');
-  if (arte) frasesDest.push('Te lo sirven con latte art.');
-  else if ((r.vaso?.ceramica ?? 0) > 0.55 && hay('vaso')) frasesDest.push('Lo sirven en una taza de cerámica preciosa.');
-  else if (helado && (r.vaso?.cristal ?? 0) > 0.55 && hay('vaso')) frasesDest.push('En vaso de cristal, se ven las capas perfectas.');
-  if (estilos[1]) frasesDest.push(LOCAL[estilos[1]].replace(/^El local es|^El sitio es|^Es /, (m) => m === 'Es ' ? 'También es ' : 'Además es') + '.');
-  if (tipo) frasesDest.push(`El ${(bebida || 'matcha').toLowerCase()} ${SABOR_FRASE[tipo]}.`);
-  if (comida) frasesDest.push(`Lo acompañé con ${comidas.join(' y ')}.`);
-  if (estilos.some((e) => ['acogedor', 'luminoso', 'plantas', 'minimalista'].includes(e))) frasesDest.push('Perfecto para ir con calma, a charlar o a trabajar un rato.');
-  const destacado = frasesDest.slice(0, 5).join(' ');
 
   // ---- frases del guion (voz en off)
   const frases: Partial<Record<SectionId, string>> = {};
-  if (estilos[0]) frases.ambiente = LOCAL[estilos[0]] + (terraza ? ', y con terraza.' : '.');
-  else if (terraza) frases.ambiente = 'Y tiene terraza.';
   frases.preparacion = prep.includes('batidor') ? 'Aquí lo baten a mano, con el batidor de bambú.'
     : prep.includes('bascula') ? 'Pesan el matcha al gramo.'
     : prep.includes('vertido') ? 'Y mirad este vertido.' : 'Y mirad cómo lo preparan.';
@@ -171,8 +120,19 @@ export function sugerir(p: Project): Sugerencia {
     'POV: encuentras tu nuevo matcha favorito',
   ].filter(Boolean) as string[];
 
+  // ---- tu opinión, con palabras normales (solo lo que se ve; lo que se saborea lo eliges tú)
+  const SITIO: Record<string, string> = {
+    minimalista: 'muy minimalista y cuidada', plantas: 'llena de plantas', japones: 'con rollo japonés',
+    acogedor: 'pequeñita y muy acogedora', industrial: 'con un estilo industrial muy chulo', luminoso: 'con muchísima luz',
+    galeria: 'que además es galería de arte', rosa: 'toda en tonos pastel',
+  };
+  const sitio = estilos.length ? unir(estilos.slice(0, 2).map((e) => SITIO[e]).filter(Boolean)) + (terraza ? ' y con terraza' : '') : terraza ? 'con terraza' : '';
+  const calidad = color === 'Verde intenso' || color === 'Verde vivo' ? 'Verde intenso, se nota que es buen matcha'
+    : /amarillento/i.test(color) ? 'Un poco amarillento, matcha normalito'
+    : /clarito|suave|pastel/i.test(color) ? 'Lleva bastante leche, el matcha se nota poco' : '';
+
   return {
-    info: { bebida, color, textura, sabor, comida, destacado, gancho: ganchos[0] },
+    info: { bebida, comida, sitio, calidad },
     frases,
     ganchos: [...new Set(ganchos)],
   };

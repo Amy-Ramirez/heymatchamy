@@ -4,7 +4,8 @@
 import type { Ancla, Project, Rotulo, Segment, TipoRotulo } from '../types';
 
 export const NOMBRE_ROTULO: Record<TipoRotulo, string> = {
-  gancho: 'Gancho', lugar: 'Sitio y precio', comida: 'Comida', color: 'Color', textura: 'Textura',
+  gancho: 'Intro', lugar: 'Nombre y dirección', carta: 'Precios', sitio: 'El sitio', bueno: '¿Está bueno?',
+  calidad: 'Calidad', consejo: 'Consejo', comida: 'Comida', color: 'Color', textura: 'Textura',
   sabor: 'Sabor', veredicto: 'Nota', libre: 'Texto',
 };
 
@@ -41,31 +42,43 @@ export function rangoRotulo(segs: Segment[], r: Rotulo): [number, number] {
   return [a, Math.max(a + 0.2, tiempoAncla(segs, r.b, ini))];
 }
 
-/** Textos automáticos según las secciones del montaje (gancho, sitio, ficha, nota…). */
+/**
+ * Textos automáticos, como en tu Día 1: la intro, el nombre y la dirección en la fachada, las pegatinas de precio
+ * en la carta y, solo si los has escrito, tus comentarios a mano (cada uno en su parte del vídeo, sin pisarse).
+ */
 export function rotulosPorDefecto(p: Project): Rotulo[] {
   const segs = p.segments;
+  const i = p.info;
   const sec = (id: string) => segs.filter((s) => s.section === id);
   const out: Rotulo[] = [];
+  const usadas = new Set<string>();
   const poner = (tipo: TipoRotulo, ss: Segment[]) => {
-    if (!ss.length) return;
+    if (!ss.length) return false;
     const a = ss[0], b = ss[ss.length - 1];
     out.push({ id: 'auto-' + tipo, tipo, a: { seg: a.id, off: 0, t: 0 }, b: { seg: b.id, off: b.dur, t: 0 } });
+    return true;
+  };
+  /** en la primera parte libre de la lista */
+  const en = (tipo: TipoRotulo, prefs: string[]) => {
+    for (const id of prefs) if (!usadas.has(id) && poner(tipo, sec(id))) { usadas.add(id); return; }
   };
   poner('gancho', sec('gancho'));
-  if (p.info.lugar) poner('lugar', sec('lugar'));
-  if (p.info.comida) poner('comida', sec('comida'));
-  // la ficha: un texto por punto que tenga contenido, repartidos a partes iguales
-  const ficha = sec('ficha');
-  const items = (['color', 'textura', 'sabor'] as const).filter((k) => p.info[k]);
-  if (ficha.length && items.length) {
-    const { m } = inicios(segs);
-    const t0 = m.get(ficha[0].id)!, t1 = m.get(ficha[ficha.length - 1].id)! + ficha[ficha.length - 1].dur;
-    items.forEach((k, i) => {
-      const a = t0 + (t1 - t0) * i / items.length, b = t0 + (t1 - t0) * (i + 1) / items.length;
-      out.push({ id: 'auto-' + k, tipo: k, a: anclaEn(segs, a), b: anclaEn(segs, b, true) });
-    });
+  const lug = sec('lugar');
+  if (i.lugar && lug.length) poner('lugar', [lug[0]]);
+  if (i.sitio) {
+    if (lug.length > 1) poner('sitio', lug.slice(1));
+    else en('sitio', ['ambiente']);
   }
-  poner('veredicto', sec('veredicto'));
+  if (i.precio || (i.comida && i.precioComida)) {
+    // si no grabaste la carta, las pegatinas salen cuando bebes
+    if (sec('carta').length) { poner('carta', sec('carta')); usadas.add('carta'); }
+    else if (sec('sorbo').length) { poner('carta', sec('sorbo').slice(0, 1)); usadas.add('sorbo'); }
+  }
+  if (i.bueno) en('bueno', ['sorbo', 'ficha', 'veredicto']);
+  if (i.calidad) en('calidad', ['ficha', 'sorbo', 'comida']);
+  if (i.comida && !i.precioComida) en('comida', ['comida']);
+  if (i.nota) en('veredicto', ['veredicto']);
+  if (i.consejo) en('consejo', ['preparacion', 'ambiente', 'comida']);
   return normalizar(segs, out);
 }
 

@@ -130,7 +130,7 @@ export function Pistas({ p, t, playing, sel, selR, onSel, onSelR, seek, cambiar 
                 <div key={s.id} class={on ? 'clip on' : 'clip'}
                   style={{ width: `${s.dur * PX}px`, borderTopColor: color, backgroundImage: c ? `url(${c.thumb})` : '', filter: s.bw ? 'grayscale(1)' : '' }}
                   onClick={(e) => { e.stopPropagation(); onSelR(null); onSel(s.id); seek(a + 0.01); }}>
-                  <span class="clip-dur">{s.dur.toFixed(1)}s{s.speed !== 1 ? ` · ${s.speed}×` : ''}{s.clipVol > 1.05 ? ' 🔊' : ''}</span>
+                  <span class="clip-dur">{s.dur.toFixed(1)}s{s.speed !== 1 ? ` · ${+s.speed.toFixed(2)}×` : ''}{s.clipVol > 1.05 ? ' 🔊' : ''}</span>
                   {on && <><div class="tirador izq" onPointerDown={bordeClip(s, 'ini')} /><div class="tirador der" onPointerDown={bordeClip(s, 'fin')} /></>}
                 </div>
               );
@@ -367,10 +367,14 @@ export function EditarRotulo({ p, r, t, cambiar, cerrar }: { p: Project; r: Rotu
         <button class="mini" onClick={cerrar}>✕</button>
       </div>
       {r.tipo === 'libre' && <label class="campo"><span>Texto</span><input value={r.texto ?? ''} onInput={(e) => mod((x) => { x.texto = (e.target as HTMLInputElement).value; })} /></label>}
-      {r.tipo === 'gancho' && campo('gancho', 'Gancho')}
-      {r.tipo === 'lugar' && <>{campo('lugar', 'Cafetería')}{campo('zona', 'Barrio')}{campo('precio', 'Precio')}</>}
+      {r.tipo === 'gancho' && <>
+        <p class="suave">La intro es siempre igual (tu voz del Día 1). Solo cambia el día; las líneas de la serie, en Ajustes.</p>
+        <label class="campo"><span>Día</span><input type="number" min={1} value={p.info.dia ?? 1} onInput={(e) => cambiar((q) => { q.info.dia = Math.max(1, +(e.target as HTMLInputElement).value || 1); })} /></label>
+      </>}
+      {r.tipo === 'lugar' && <>{campo('lugar', 'Cafetería')}{campo('zona', 'Dirección')}</>}
+      {r.tipo === 'carta' && <>{campo('bebida', 'Bebida')}{campo('precio', 'Precio')}{campo('comida', 'Comida')}{campo('precioComida', 'Precio de la comida')}</>}
       {r.tipo === 'comida' && campo('comida', 'Comida')}
-      {(r.tipo === 'color' || r.tipo === 'textura' || r.tipo === 'sabor') && campo(r.tipo, NOMBRE_ROTULO[r.tipo])}
+      {(['sitio', 'bueno', 'calidad', 'consejo', 'color', 'textura', 'sabor'] as const).includes(r.tipo as any) && campo(r.tipo as keyof Info, NOMBRE_ROTULO[r.tipo])}
       {r.tipo === 'veredicto' && campo('nota', 'Nota')}
 
       <h4>✋ Posición y tamaño</h4>

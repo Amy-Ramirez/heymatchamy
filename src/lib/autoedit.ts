@@ -1,5 +1,6 @@
 // Monta el vídeo automáticamente a partir del análisis, siguiendo la fórmula de la cuenta.
 import type { Cat, ClipInfo, FrameInfo, Project, Segment, SectionId, Zoom } from '../types';
+import { INTRO_DUR } from './serie';
 
 export const uid = () => Math.random().toString(36).slice(2, 10);
 
@@ -110,7 +111,7 @@ export function segTomas(p: Project): Segment | null {
   return { id: uid(), clipId: t.clipId, section: 'tomas', start: t.start, dur: t.dur, speed: 1, zoom: 'fijo', focus: [0.5, 0.45], crop: 1, bw: true, clipVol: 1 };
 }
 
-export const PLANTILLA_V = 3;
+export const PLANTILLA_V = 4;
 
 /*
  * Montaje como lo haría una editora:
@@ -133,16 +134,22 @@ interface Plan {
   accion?: boolean;     // aquí pasa algo (preparar, verter): cámara lenta si se mueve mucho
   llamativo?: boolean;  // lo que más entra por los ojos
   umbral?: number;      // calidad mínima para entrar
+  fija?: boolean;       // duración exacta (la intro dura siempre lo mismo que tu audio)
 }
+// El orden de la serie (como tu Día 1): intro con tu matcha de cerca → fachada y local → carta con el precio →
+// tú bebiendo → removiendo el matcha (el hielo moviéndose) → comida → tu opinión → el local y cómo lo preparan →
+// pitido y la parte graciosa en blanco y negro.
 const PLAN: Plan[] = [
-  { section: 'gancho', cats: ['vertido', 'matcha', 'preparacion'], n: 1, min: 1.5, max: 2.2, obligatorio: true, llamativo: true, accion: true },
-  { section: 'lugar', cats: ['fachada', 'carta'], n: 2, min: 1.2, max: 2.2, total: 2.4 },
-  { section: 'ambiente', cats: ['interior', 'arte'], n: 4, min: 1.0, max: 1.7, umbral: 0.16 },
-  { section: 'preparacion', cats: ['preparacion', 'vertido'], n: 3, min: 1.2, max: 2.6, accion: true, umbral: 0.15 },
-  { section: 'sorbo', cats: ['persona'], n: 2, min: 1.4, max: 2.4, total: 1.8, umbral: 0.18 },
-  { section: 'ficha', cats: ['matcha', 'vertido'], n: 3, min: 1.5, max: 2.2, total: 5.1 },
-  { section: 'comida', cats: ['comida'], n: 2, min: 1.1, max: 1.9, umbral: 0.22 },
-  { section: 'veredicto', cats: ['persona', 'matcha'], n: 1, min: 2.3, max: 3.0, obligatorio: true },
+  { section: 'gancho', cats: ['matcha', 'vertido'], n: 1, min: INTRO_DUR, max: INTRO_DUR, obligatorio: true, llamativo: true, accion: true, fija: true },
+  { section: 'lugar', cats: ['fachada'], n: 1, min: 2.2, max: 2.8, umbral: 0.12 },
+  { section: 'lugar', cats: ['interior', 'arte'], n: 2, min: 1.4, max: 2.0, umbral: 0.16 },
+  { section: 'carta', cats: ['carta'], n: 2, min: 1.6, max: 2.4, total: 2.6, umbral: 0.14 },
+  { section: 'sorbo', cats: ['persona'], n: 1, min: 1.6, max: 2.4, umbral: 0.18 },
+  { section: 'ficha', cats: ['matcha', 'vertido'], n: 2, min: 1.5, max: 2.2, total: 2.2, accion: true },
+  { section: 'comida', cats: ['comida'], n: 2, min: 1.2, max: 2.0, umbral: 0.22 },
+  { section: 'veredicto', cats: ['persona', 'matcha'], n: 2, min: 1.5, max: 2.6, total: 2.6, obligatorio: true },
+  { section: 'ambiente', cats: ['interior', 'arte'], n: 2, min: 1.2, max: 2.0, umbral: 0.16 },
+  { section: 'preparacion', cats: ['preparacion', 'vertido'], n: 2, min: 1.3, max: 2.4, accion: true, umbral: 0.15 },
 ];
 
 interface Momento {
@@ -235,9 +242,10 @@ export function montar(p: Project): Segment[] {
       let dur = pl.min + (pl.max - pl.min) * Math.min(1, 0.2 + 0.55 * intensidad + 0.25 * calidadRel);
       dur = Math.max(pl.min, Math.min(dur, natural, pl.max));
       let speed = 1;
-      if (pl.accion && m.mov > 0.18 && m.mejor.cats.vertido > 0.22) speed = 0.5;                       // vertido: cámara lenta
+      if (pl.fija) { dur = pl.min; if (dur > m.clip.dur - 0.05) speed = Math.max(0.4, Math.floor(((m.clip.dur - 0.05) / dur) * 100) / 100); } // la intro, a velocidad real
+      else if (pl.accion && m.mov > 0.18 && m.mejor.cats.vertido > 0.22) speed = 0.5;                       // vertido: cámara lenta
       else if (pl.section === 'preparacion' && natural > pl.max * 2 && m.mov < 0.2) speed = 1.5;       // acción larga y lenta: acelerar
-      if (dur * speed > m.clip.dur - 0.05) { dur = (m.clip.dur - 0.05) / speed; if (dur < pl.min * 0.8 && !(pl.obligatorio && primero)) continue; }
+      if (!pl.fija && dur * speed > m.clip.dur - 0.05) { dur = (m.clip.dur - 0.05) / speed; if (dur < pl.min * 0.8 && !(pl.obligatorio && primero)) continue; }
       // empieza un poco antes del mejor momento, sin salirse del clip
       let start = Math.max(0, Math.min(m.clip.dur - dur * speed - 0.02, m.mejor.t - dur * speed * 0.4));
       if (solapa(usado, m.clip.id, start, start + dur * speed)) continue;
@@ -263,7 +271,8 @@ export function montar(p: Project): Segment[] {
         : !persona && f.gx !== undefined && f.green > 0.03 ? [f.gx, f.gy!] : undefined;
       const quieto = e.m.mov < 0.2;
       const ancho = pl.section === 'ambiente' || pl.section === 'lugar';
-      const zoom: Zoom = pl.section === 'veredicto' ? 'out'
+      const zoom: Zoom = pl.fija || pl.section === 'lugar' && k === 0 ? 'fijo'
+        : pl.section === 'veredicto' ? 'out'
         : e.speed !== 1 ? 'fijo'
         : !quieto ? 'fijo'
         : ancho && k % 2 === 1 ? 'paneo'
@@ -272,7 +281,8 @@ export function montar(p: Project): Segment[] {
         id: uid(), clipId: e.m.clip.id, section: pl.section, start: +e.start.toFixed(3), dur: +e.dur.toFixed(3), speed: e.speed, zoom,
         focus: [0.5, persona ? 0.35 : 0.5], crop: sujeto ? 1.06 : 1, bw: false, sujeto,
         // en la preparación se oye un poco el sonido real (batidor, vertido): el "ASMR" engancha
-        clipVol: pl.section === 'preparacion' && e.speed === 1 ? 0.4 : 0.15,
+        // en la intro solo suena tu intro (voz + máquina de escribir)
+        clipVol: pl.fija ? 0 : pl.section === 'preparacion' && e.speed === 1 ? 0.4 : 0.15,
       });
       const u = usado.get(e.m.clip.id) ?? [];
       u.push([e.start, e.start + e.dur * e.speed]);

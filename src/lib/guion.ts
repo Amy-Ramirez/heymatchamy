@@ -1,20 +1,39 @@
 // Guion de voz en off y sincronización de la voz con las secciones del vídeo.
 import type { Info, Project, SectionId, Word } from '../types';
 import { ajustes } from './ajustes';
+import { conEuro, precioNum } from './serie';
 
-export const ORDEN_VOZ: SectionId[] = ['gancho', 'lugar', 'ambiente', 'preparacion', 'sorbo', 'ficha', 'comida', 'veredicto'];
+/** Partes que lees con tu voz, en el orden del vídeo (la intro no: esa es siempre tu audio del Día 1). */
+export const ORDEN_VOZ: SectionId[] = ['lugar', 'carta', 'sorbo', 'ficha', 'comida', 'veredicto', 'ambiente', 'preparacion'];
 
-export function guionPorDefecto(i: Info, frases: Partial<Record<SectionId, string>> = {}): Partial<Record<SectionId, string>> {
+const conArt = (b: string) => (/^(un|una|el|la|unos|unas)\s/i.test(b) ? b : 'un ' + b);
+const frase = (t: string) => { const x = t.trim(); return x ? x.charAt(0).toUpperCase() + x.slice(1).replace(/([^.!?…])$/, '$1.') : ''; };
+const euros = (p: string) => conEuro(p);
+
+/** Lo que dices del precio, como lo dirías tú. */
+function sobrePrecio(precio: string) {
+  const n = precioNum(precio), c = ajustes().ciudad;
+  if (!precio || isNaN(n)) return '';
+  if (n < 5) return `Y ${euros(precio)}: menos de 5 euros por un matcha en ${c}, así que feliz.`;
+  if (n < 6.5) return `Me costó ${euros(precio)}, que está bien de precio.`;
+  return `Eso sí, ${euros(precio)}, no es barato.`;
+}
+
+/**
+ * Guion de la voz en off con tu forma de hablar (sacada de tu Día 1):
+ * «Hoy hemos venido a…, una cafetería… Yo me pedí… Esa soy yo disfrutando del matcha, que me pareció…»
+ */
+export function guionPorDefecto(i: Info, _frases: Partial<Record<SectionId, string>> = {}): Partial<Record<SectionId, string>> {
   const nota = i.nota ? i.nota.replace('/10', ' sobre diez').replace(',', ' coma ') : '';
   return {
-    gancho: i.gancho || `¿Merece la pena ${i.lugar}?`,
-    lugar: `Hoy vengo a ${i.lugar || 'esta cafetería'}${i.zona ? `, en ${i.zona}` : ''}.`,
-    ambiente: frases.ambiente || (i.destacado ? i.destacado.split(/(?<=[.!?])\s/)[0] : 'Mirad qué sitio.'),
-    preparacion: frases.preparacion || 'Y mirad cómo lo preparan.',
-    sorbo: `Me pedí ${i.bebida ? 'un ' + minus(i.bebida) : 'el matcha'}${i.precio ? `, ${i.precio.replace(/\s*€/, ' euros')}` : ''}.`,
-    comida: frases.comida || (i.comida ? `Y para acompañar, ${i.comida.charAt(0).toLowerCase() + i.comida.slice(1)}.` : ''),
-    ficha: [i.color && `De color, ${i.color.toLowerCase()}.`, i.textura && `De textura, ${i.textura.toLowerCase()}.`, i.sabor && `Y de sabor, ${i.sabor.toLowerCase()}.`].filter(Boolean).join(' '),
-    veredicto: nota ? `Mi nota: un ${nota}.` : '',
+    lugar: `Hoy hemos venido a ${i.lugar || 'esta cafetería'}${i.sitio ? `, una cafetería ${minus(i.sitio)}` : ''}.`,
+    carta: `Yo me pedí ${conArt(minus(i.bebida || 'matcha latte'))}${i.comida ? ` y para compartir ${minus(i.comida)}` : ''}.`,
+    sorbo: `Esa soy yo disfrutando del matcha, que me pareció que estaba ${i.bueno ? minus(i.bueno).replace(/[.!]$/, '') : 'bastante bueno'}.`,
+    ficha: i.calidad ? frase(i.calidad) : '',
+    comida: '',
+    veredicto: [sobrePrecio(i.precio), nota && `Mi nota: un ${nota}.`].filter(Boolean).join(' '),
+    ambiente: i.consejo ? `Mi consejo: ${minus(i.consejo).replace(/[.!]$/, '')}.` : '',
+    preparacion: 'Nos vemos en el siguiente.',
   };
 }
 
@@ -123,11 +142,11 @@ export function alinear(p: Project, dicho: Word[]) {
 }
 
 /** Duración que debe tener cada sección para que encaje con la voz. */
-export function duracionesDesdeVoz(p: Project, inicios: Partial<Record<SectionId, number>>, finVoz: number) {
+export function duracionesDesdeVoz(p: Project, inicios: Partial<Record<SectionId, number>>, finVoz: number, base = 0) {
   const presentes = ORDEN_VOZ.filter((s) => p.segments.some((x) => x.section === s));
   const t: number[] = [];
   presentes.forEach((s, k) => {
-    let v = k === 0 ? 0 : inicios[s];
+    let v = k === 0 ? base : inicios[s];
     if (v === undefined) v = NaN;
     t.push(v);
   });
@@ -136,7 +155,7 @@ export function duracionesDesdeVoz(p: Project, inicios: Partial<Record<SectionId
     const sig = t.slice(k + 1).find((x) => x > t[k - 1]);
     t[k] = sig !== undefined ? (t[k - 1] + sig) / 2 : t[k - 1] + 1.6;
   }
-  const corte = t.map((x, k) => (k === 0 ? 0 : Math.max(t[k - 1] + 0.9, x - 0.12)));
+  const corte = t.map((x, k) => (k === 0 ? base : Math.max(t[k - 1] + 0.9, x - 0.12)));
   const fin = Math.max(finVoz + 0.6, corte[corte.length - 1] + 2.5);
   const durs: Partial<Record<SectionId, number>> = {};
   presentes.forEach((s, k) => { durs[s] = (corte[k + 1] ?? fin) - corte[k]; });
@@ -158,37 +177,27 @@ export function hashtags(i: Info, red: Red): string {
   return todos.slice(0, red === 'instagram' ? 5 : 8).join(' ');
 }
 
-export function textoPublicacion(i: Info, red: Red = 'tiktok') {
-  const ciudad = ajustes().ciudad;
-  const sitio = i.lugar || 'esta cafetería';
-  const bebida = i.bebida ? minus(i.bebida) : 'matcha';
-  const donde = i.zona ? `${i.zona}, ${ciudad}` : ciudad;
-  const titulo = `${i.lugar ? i.lugar.toUpperCase() : 'MATCHA'} 🍵${i.nota ? ` · ${i.nota}` : ''}`;
-  // un párrafo contado como lo dirías tú, con todo lo que la gente busca: dónde, qué, cuánto y qué tal
-  const frases = [
-    `Hoy os traigo ${i.lugar ? sitio : 'una cafetería'} en ${donde}, y me pedí ${/^(un|una|el|la)\s/i.test(bebida) ? bebida : 'un ' + bebida}${i.precio ? ` (${i.precio})` : ''}.`,
-    i.destacado,
-    i.comida && `Para acompañar, ${minus(i.comida)}.`,
-  ].filter(Boolean).map((x) => x!.trim().replace(/([^.!?…])$/, '$1.'));
-  const ficha = [
-    i.color && `🎨 Color: ${minus(i.color)}${i.notaColor ? ` ${'🍃'.repeat(i.notaColor)}` : ''}`,
-    i.textura && `🥛 Textura: ${minus(i.textura)}${i.notaTextura ? ` ${'🍃'.repeat(i.notaTextura)}` : ''}`,
-    i.sabor && `👅 Sabor: ${minus(i.sabor)}${i.notaSabor ? ` ${'🍃'.repeat(i.notaSabor)}` : ''}`,
-  ].filter(Boolean);
-  const datos = [
-    `📍 ${i.lugar || 'Cafetería'}${i.zona ? ` · ${i.zona}` : ''} (${ciudad})`,
-    i.precio && `💸 ${i.bebida || 'Matcha'}: ${i.precio}`,
-    i.nota && `⭐ Mi nota: ${i.nota}`,
-  ].filter(Boolean);
-  const cta = red === 'tiktok' ? '📌 Guárdalo para tu próximo plan matcha.' : '📌 Guárdalo para tu próximo plan y compártelo con quien irías.';
-  return [
-    titulo,
-    frases.join(' '),
-    ficha.join('\n'),
-    datos.join('\n'),
-    [i.serie && `${i.serie}.`, cta].filter(Boolean).join(' '),
-    hashtags(i, red),
-  ].filter(Boolean).join('\n\n');
+/**
+ * Texto de la publicación, corto y como lo escribirías tú: dónde, qué pediste y cuánto costó,
+ * qué te pareció, tu nota y tu consejo. Sin listas de emojis ni frases de anuncio.
+ */
+export function textoPublicacion(i: Info, red: Red = 'tiktok', dia?: number) {
+  const a = ajustes();
+  const serie = `${a.serie1} ${a.serie2.toLowerCase()}`;
+  const cab = `${dia ? `Día ${dia} · ` : ''}${serie} 🍵`;
+  const donde = `Hoy: ${i.lugar || 'una cafetería nueva'}${i.zona ? `, en ${i.zona}` : ''} (${a.ciudad}).`;
+  const pedido = [
+    `Me pedí ${conArt(minus(i.bebida || 'matcha latte'))}${i.precio ? ` (${conEuro(i.precio)})` : ''}`,
+    i.comida && `${i.precioComida ? `y ${minus(i.comida)} (${conEuro(i.precioComida)})` : `y para compartir ${minus(i.comida)}`}`,
+  ].filter(Boolean).join(' ') + '.';
+  const opinion = [
+    i.bueno && frase(`Estaba ${minus(i.bueno).replace(/[.!]$/, '')}`),
+    i.calidad && frase(i.calidad),
+    i.sitio && frase(`El sitio, ${minus(i.sitio).replace(/[.!]$/, '')}`),
+  ].filter(Boolean).join(' ');
+  const nota = i.nota ? `Mi nota: ${i.nota}` : '';
+  const consejo = i.consejo ? `Consejo: ${minus(i.consejo).replace(/[.!]$/, '')}.` : '';
+  return [cab, [donde, pedido].join('\n'), opinion, nota, consejo, hashtags(i, red)].filter(Boolean).join('\n\n');
 }
 
 /** Primera letra en minúscula (salvo siglas o nombres como "Strawberry"). */

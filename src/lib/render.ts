@@ -2,11 +2,13 @@
 import type { Project, Rotulo, Segment, Word } from '../types';
 import { rangos } from './autoedit';
 import { rangoRotulo, rotulosDe } from './rotulos';
+import { ajustes } from './ajustes';
+import { INTRO, conEuro, diaDe, tiemposLugar } from './serie';
 
 export const W = 1080, H = 1920;
 export const ZS = { x0: 120, x1: 900, y0: 250, y1: 1250 }; // zona segura TikTok + Reels
 const CX = (ZS.x0 + ZS.x1) / 2;
-const VERDE = '#A8E063', VERDE_OSC = '#26461C', CREMA = '#F6F2E6';
+const VERDE = '#A8E063';
 const FUENTE = '-apple-system, "SF Pro Display", "Segoe UI", "Arial Black", Arial, sans-serif';
 const f = (px: number, peso = 900) => `${peso} ${px}px ${FUENTE}`;
 
@@ -73,16 +75,6 @@ function lineas(ctx: Ctx, txt: string, maxw: number): string[] {
   return out;
 }
 
-function ajustar(ctx: Ctx, txt: string, px: number, maxw: number, maxl = 3) {
-  for (let s = px; s >= 36; s -= 4) {
-    ctx.font = f(s);
-    const ls = lineas(ctx, txt, maxw);
-    if (ls.length <= maxl && ls.every((l) => ctx.measureText(l).width <= maxw)) return { px: s, ls };
-  }
-  ctx.font = f(36);
-  return { px: 36, ls: lineas(ctx, txt, maxw) };
-}
-
 // ------------------------------------------------------------------ dónde ha quedado cada texto
 // (para poder tocarlo en el vídeo y moverlo): se apunta el recuadro de cada tarjeta, en píxeles del canvas.
 export interface Recuadro { x0: number; y0: number; x1: number; y1: number }
@@ -101,159 +93,302 @@ function apuntar(ctx: Ctx, x0: number, y0: number, x1: number, y1: number) {
   apuntando.m.set(apuntando.id, r ? { x0: Math.min(r.x0, n.x0), y0: Math.min(r.y0, n.y0), x1: Math.max(r.x1, n.x1), y1: Math.max(r.y1, n.y1) } : n);
 }
 
-function caja(ctx: Ctx, x0: number, y0: number, x1: number, y1: number, color: string, r = 34, sombra = true) {
-  apuntar(ctx, x0, y0, x1, y1);
-  ctx.save();
-  if (sombra) { ctx.shadowColor = 'rgba(0,0,0,.35)'; ctx.shadowBlur = 24; ctx.shadowOffsetY = 8; }
-  ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.roundRect(x0, y0, x1 - x0, y1 - y0, r);
-  ctx.fill();
-  ctx.restore();
+// ------------------------------------------------------------------ tarjetas (estilo de la serie)
+// Tipografías del iPhone, sin descargar nada:
+// la de la intro es redondita e inclinada (como en tu Día 1), la del sitio una Didot fina en cursiva,
+// y las notas van «a mano».
+const F_SERIE = '"Chalkboard SE", "Comic Sans MS", "Marker Felt", cursive';
+const F_ELEG = 'Didot, "Bodoni 72", "Bodoni MT", "Times New Roman", serif';
+const F_MANO = '"Noteworthy", "Marker Felt", "Chalkboard SE", cursive';
+const AMARILLO = '#F4EE86';
+const XC = W / 2;
+
+const c01 = (x: number) => Math.max(0, Math.min(1, x));
+const atras = (k: number) => { const c = 1.9; return 1 + (c + 1) * Math.pow(k - 1, 3) + c * Math.pow(k - 1, 2); }; // rebote al aparecer
+/** aleatorio fijo (siempre igual para el mismo número): los papelitos no «bailan» entre fotogramas */
+const azar = (n: number) => { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+
+/** Inclina el texto (cursiva) alrededor de su línea base. */
+function inclinado(ctx: Ctx, y: number, k: number, dibujar: () => void) {
+  ctx.save(); ctx.transform(1, 0, -k, 1, k * y, 0); dibujar(); ctx.restore();
 }
 
-/** Animación de entrada "pop": escala 0.85→1 en 0.18 s. */
-function pop(ctx: Ctx, t: number, ini: number, cx: number, cy: number, dibujar: () => void) {
-  // el gancho (t=0) aparece ya en el primer fotograma, sin animación
-  const k = ini <= 0.01 ? 1 : Math.min(1, Math.max(0, (t - ini) / 0.18));
-  const s = 0.85 + 0.15 * (1 - Math.pow(1 - k, 3)) + (k < 1 ? 0 : 0);
+/** La intro de la serie, igual que en tu Día 1. */
+function introSerie(ctx: Ctx, p: Project, t: number, ini: number) {
+  const loc = t - ini;
+  const a = ajustes();
+  const l1 = a.serie1, l2 = a.serie2, l3 = `Día ${diaDe(p)}`;
   ctx.save();
-  ctx.globalAlpha = Math.min(1, k * 1.6);
-  ctx.translate(cx, cy); ctx.scale(s, s); ctx.translate(-cx, -cy);
-  dibujar();
-  ctx.restore();
-}
-
-// ------------------------------------------------------------------ tarjetas
-function tarjetaGancho(ctx: Ctx, p: Project, t: number, ini: number) {
-  const i = p.info;
-  pop(ctx, t, ini, CX, 520, () => {
-    if (i.serie) {
-      ctx.font = f(32, 800);
-      const tw = ctx.measureText(i.serie).width;
-      caja(ctx, CX - tw / 2 - 24, 268, CX + tw / 2 + 24, 330, VERDE_OSC, 30, false);
-      ctx.fillStyle = CREMA; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText(i.serie, CX, 300);
-    }
-    const { px, ls } = ajustar(ctx, (i.gancho || '').toUpperCase(), 92, ZS.x1 - ZS.x0 - 70);
-    if (!ls.join('')) return;
-    const alto = ls.length * px * 1.1;
-    const y = 540 - alto / 2;
-    caja(ctx, ZS.x0 + 6, y - 40, ZS.x1 - 6, y + alto + 30, CREMA);
-    ctx.fillStyle = VERDE_OSC; ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.font = f(px);
-    ls.forEach((l, k) => ctx.fillText(l, CX, y + k * px * 1.1));
+  // tu letra del Día 1 es estrecha y alta: la misma fuente, más grande y comprimida a lo ancho
+  ctx.translate(XC, 0); ctx.scale(0.84, 1); ctx.translate(-XC, 0);
+  ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+  // --- línea 1: letras a máquina sobre tiras de papel blanco
+  const y1 = 958;
+  ctx.font = `bold 120px ${F_SERIE}`;
+  const ch1 = [...l1];
+  const w1 = ctx.measureText(l1).width;
+  const x1 = XC - w1 / 2;
+  const xs = ch1.map((_, i) => x1 + ctx.measureText(ch1.slice(0, i).join('')).width);
+  const tc = (i: number) => INTRO.l1[0] + i * (INTRO.l1[1] - INTRO.l1[0]) / Math.max(1, ch1.length - 1);
+  // trozos de papel (2-4 letras cada uno, como cinta rota)
+  const trozos: [number, number][] = [];
+  for (let i = 0; i < ch1.length;) {
+    if (ch1[i] === ' ') { i++; continue; }
+    const n = 2 + Math.floor(azar(i) * 3);
+    let j = i; while (j < ch1.length && j < i + n && ch1[j] !== ' ') j++;
+    trozos.push([i, j]); i = j;
+  }
+  apuntar(ctx, x1 - 30, y1 - 70, x1 + w1 + 30, 1380);
+  trozos.forEach(([i, j], k) => {
+    const al = c01((loc - tc(i)) / 0.06);
+    if (al <= 0) return;
+    const xa = xs[i] - 12 - azar(k + 9) * 6, xb = (j < xs.length ? xs[j] : x1 + w1) + 8 + azar(k + 3) * 8;
+    const dy = (azar(k + 5) - 0.5) * 10, alto = 64 + azar(k + 7) * 8;
+    ctx.save();
+    ctx.globalAlpha = al * 0.96;
+    ctx.translate((xa + xb) / 2, y1 + dy); ctx.rotate((azar(k + 11) - 0.5) * 0.035);
+    ctx.shadowColor = 'rgba(0,0,0,.25)'; ctx.shadowBlur = 6; ctx.shadowOffsetY = 2;
+    ctx.fillStyle = '#F3F2EC';
+    const hw = (xb - xa) / 2;
+    ctx.beginPath();
+    // bordes de papel rasgado a los lados
+    ctx.moveTo(-hw, -alto);
+    ctx.lineTo(hw, -alto);
+    for (let q = 0; q <= 6; q++) ctx.lineTo(hw + (q % 2 ? 5 : -2), -alto + (2 * alto * q) / 6);
+    ctx.lineTo(-hw, alto);
+    for (let q = 6; q >= 0; q--) ctx.lineTo(-hw + (q % 2 ? -5 : 2), -alto + (2 * alto * q) / 6);
+    ctx.closePath(); ctx.fill();
+    ctx.restore();
   });
+  inclinado(ctx, y1, 0.17, () => {
+    ch1.forEach((c, i) => {
+      const al = c01((loc - tc(i)) / 0.08);
+      if (al <= 0 || c === ' ') return;
+      ctx.globalAlpha = al;
+      ctx.fillStyle = '#1E1E1C';
+      ctx.fillText(c, xs[i], y1 + 2);
+    });
+  });
+  ctx.globalAlpha = 1;
+  // --- línea 2: «Matchas» en amarillo, cayendo letra a letra
+  const y2 = 1092;
+  ctx.font = `bold 136px ${F_SERIE}`;
+  const ch2 = [...l2];
+  const w2 = ctx.measureText(l2).width, x2 = XC - w2 / 2;
+  inclinado(ctx, y2, 0.17, () => {
+    ch2.forEach((c, i) => {
+      const t0 = INTRO.l2[0] + i * (INTRO.l2[1] - INTRO.l2[0]) / Math.max(1, ch2.length - 1);
+      const k = c01((loc - t0) / 0.12);
+      if (k <= 0) return;
+      const x = x2 + ctx.measureText(ch2.slice(0, i).join('')).width;
+      const y = y2 - 34 * (1 - k) * (1 - k);
+      ctx.globalAlpha = k;
+      ctx.lineJoin = 'round'; ctx.lineWidth = 8; ctx.strokeStyle = 'rgba(48,44,16,.85)';
+      ctx.strokeText(c, x, y);
+      ctx.fillStyle = AMARILLO; ctx.fillText(c, x, y);
+    });
+  });
+  // --- línea 3: «Día N», blanco con sombra difuminada
+  const k3 = c01((loc - INTRO.dia) / 0.16);
+  if (k3 > 0) {
+    const y3 = 1322;
+    ctx.save();
+    ctx.globalAlpha = k3;
+    ctx.translate(XC, y3); const sc = 1 + 0.3 * (1 - atras(k3 < 1 ? k3 : 1)) * -1; ctx.scale(sc, sc); ctx.translate(-XC, -y3);
+    ctx.font = `bold 116px ${F_SERIE}`; ctx.textAlign = 'center';
+    inclinado(ctx, y3, 0.17, () => {
+      ctx.shadowColor = 'rgba(0,0,0,.95)'; ctx.shadowBlur = 40;
+      ctx.fillStyle = '#fff';
+      ctx.fillText(l3, XC, y3); ctx.fillText(l3, XC, y3);
+    });
+    ctx.restore();
+  }
+  ctx.restore();
 }
 
+/** El nombre del sitio y su dirección, a máquina con cursor (Didot fina en cursiva, como en el Día 1). */
 function tarjetaLugar(ctx: Ctx, p: Project, t: number, ini: number) {
+  const nombre = (p.info.lugar || '').trim().toUpperCase();
+  const dir = (p.info.zona || '').trim();
+  if (!nombre) return;
+  const loc = t - ini;
+  const tl = tiemposLugar(nombre, dir);
+  ctx.save();
+  ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+  ctx.shadowColor = 'rgba(0,0,0,.8)'; ctx.shadowBlur = 18; ctx.shadowOffsetY = 3;
+  ctx.fillStyle = '#fff';
+  const cursor = (x: number, y: number, px: number) => {
+    if (Math.floor(loc * 4) % 2) return;
+    ctx.fillRect(x + 6, y - px * 0.42, 3, px * 0.84);
+  };
+  const linea = (txt: string, ts: number[], y: number, px: number, maxw: number, conPin: boolean) => {
+    let tam = px;
+    ctx.font = `italic ${tam}px ${F_ELEG}`;
+    while (ctx.measureText(txt).width > maxw && tam > 40) { tam -= 4; ctx.font = `italic ${tam}px ${F_ELEG}`; }
+    const n = ts.filter((x) => x <= loc).length;
+    if (!n) return false;
+    const vis = [...txt].slice(0, n).join('');
+    const ancho = ctx.measureText(txt).width;
+    const x0 = XC - ancho / 2 + (conPin ? 30 : 0);
+    apuntar(ctx, x0 - (conPin ? 80 : 20), y - tam * 0.6, x0 + ancho + 20, y + tam * 0.6);
+    // contorno fino oscuro: se lee aunque el cartel o la pared sean blancos
+    ctx.save(); ctx.shadowColor = 'transparent'; ctx.lineJoin = 'round'; ctx.lineWidth = 5; ctx.strokeStyle = 'rgba(0,0,0,.45)';
+    ctx.strokeText(vis, x0, y); ctx.restore();
+    ctx.fillText(vis, x0, y);
+    if (conPin) { ctx.font = `${Math.round(tam * 0.8)}px ${FUENTE}`; ctx.fillText('📍', x0 - 76, y); ctx.font = `italic ${tam}px ${F_ELEG}`; }
+    const escribiendo = n < ts.length || loc < ts[ts.length - 1] + 0.5;
+    return escribiendo ? x0 + ctx.measureText(vis).width : false;
+  };
+  const xn = linea(nombre, tl.nombre, 1180, 96, 860, false);
+  const xd = dir ? linea(dir, tl.dir, 1290, 74, 820, true) : false;
+  // el cursor va al final de lo que se está escribiendo
+  if (xd !== false && loc >= tl.dir[0]) cursor(xd, 1290, 74);
+  else if (xn !== false && (!dir || loc < (tl.dir[0] ?? 0))) cursor(xn, 1180, 96);
+  ctx.restore();
+}
+
+/** Pegatinas con lo que pediste y su precio (encima de la carta). */
+function tarjetaCarta(ctx: Ctx, p: Project, t: number, ini: number) {
   const i = p.info;
-  if (!i.lugar) return;
-  pop(ctx, t, ini, CX, 900, () => {
-    const { px, ls } = ajustar(ctx, '📍 ' + i.lugar.toUpperCase(), 80, ZS.x1 - ZS.x0 - 60, 2);
-    const alto = ls.length * px * 1.1 + (i.zona ? 54 : 0);
-    const y = 880;
-    caja(ctx, ZS.x0 + 6, y - 34, ZS.x1 - 6, y + alto + 26, CREMA);
-    ctx.fillStyle = VERDE_OSC; ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.font = f(px);
-    ls.forEach((l, k) => ctx.fillText(l, CX, y + k * px * 1.1));
-    if (i.zona) { ctx.font = f(36, 700); ctx.fillStyle = '#5a5a50'; ctx.fillText(i.zona, CX, y + ls.length * px * 1.1 + 8); }
-    // el precio pronto y bien visible: es lo que más se comenta y se guarda
-    if (i.precio) {
-      const txt = '💸 ' + i.precio;
-      ctx.font = f(46);
-      const tw = ctx.measureText(txt).width;
-      const y2 = y + alto + 50;
-      caja(ctx, CX - tw / 2 - 30, y2, CX + tw / 2 + 30, y2 + 78, VERDE, 39);
-      ctx.fillStyle = VERDE_OSC; ctx.textBaseline = 'middle'; ctx.fillText(txt, CX, y2 + 41);
-    }
+  const items: { txt: string; precio: string }[] = [];
+  if (i.precio) items.push({ txt: i.bebida || 'Mi matcha', precio: conEuro(i.precio) });
+  if (i.comida && i.precioComida) items.push({ txt: i.comida, precio: conEuro(i.precioComida) });
+  const sitios = [[470, 540, -0.07], [600, 800, 0.05]] as const;
+  items.forEach((it, k) => {
+    const lt = t - ini - 0.15 - k * 0.4;
+    if (lt < 0) return;
+    const e = c01(lt / 0.32);
+    const [cx, cy, rot] = sitios[k];
+    ctx.save();
+    ctx.translate(cx, cy); ctx.rotate(rot); const sc = 0.2 + 0.8 * atras(e); ctx.scale(sc, sc);
+    ctx.globalAlpha = c01(e * 3);
+    ctx.font = `bold 56px ${F_SERIE}`;
+    const ls = lineas(ctx, it.txt, 520).slice(0, 2);
+    const ancho = Math.max(...ls.map((l) => ctx.measureText(l).width)) + 80;
+    const alto = ls.length * 66 + 56;
+    // pegatina blanca con borde y sombra
+    ctx.shadowColor = 'rgba(0,0,0,.35)'; ctx.shadowBlur = 22; ctx.shadowOffsetY = 8;
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.roundRect(-ancho / 2, -alto / 2, ancho, alto, 28); ctx.fill();
+    ctx.shadowColor = 'transparent';
+    ctx.fillStyle = '#26261F'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ls.forEach((l, q) => ctx.fillText(l, -30, -((ls.length - 1) * 66) / 2 + q * 66));
+    apuntarLocal(ctx, -ancho / 2, -alto / 2, ancho / 2 + 80, alto / 2 + 40);
+    // el precio, en un círculo amarillo pegado a la esquina
+    ctx.translate(ancho / 2 - 8, alto / 2 - 10); ctx.rotate(0.12);
+    ctx.font = `bold 62px ${F_SERIE}`;
+    const r = Math.max(92, ctx.measureText(it.precio).width / 2 + 26);
+    ctx.shadowColor = 'rgba(0,0,0,.3)'; ctx.shadowBlur = 14; ctx.shadowOffsetY = 5;
+    ctx.fillStyle = AMARILLO; ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill();
+    ctx.shadowColor = 'transparent';
+    ctx.fillStyle = '#26261F'; ctx.fillText(it.precio, 0, 2);
+    ctx.restore();
   });
 }
 
-function tarjetaComida(ctx: Ctx, p: Project, t: number, ini: number) {
-  const c = p.info.comida;
-  if (!c) return;
-  pop(ctx, t, ini, CX, 360, () => {
-    const { px, ls } = ajustar(ctx, '🍰 ' + c.toUpperCase(), 64, ZS.x1 - ZS.x0 - 60, 2);
-    const alto = ls.length * px * 1.1;
-    const y = 320;
-    caja(ctx, ZS.x0 + 6, y - 30, ZS.x1 - 6, y + alto + 24, CREMA);
-    ctx.fillStyle = VERDE_OSC; ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.font = f(px);
-    ls.forEach((l, k) => ctx.fillText(l, CX, y + k * px * 1.1));
+/** Apunta un recuadro dibujado con el lienzo ya girado/escalado (para poder tocarlo y moverlo). */
+function apuntarLocal(ctx: Ctx, x0: number, y0: number, x1: number, y1: number) { apuntar(ctx, x0, y0, x1, y1); }
+
+const ETIQUETA: Partial<Record<Rotulo['tipo'], string>> = {
+  sitio: 'el sitio', bueno: '¿está bueno?', calidad: 'la calidad', consejo: 'mi consejo', comida: 'para picar',
+  color: 'el color', textura: 'la textura', sabor: 'el sabor',
+};
+
+/** Una nota a mano: etiqueta subrayada en amarillo y tu frase escribiéndose. */
+function notaMano(ctx: Ctx, etiqueta: string, texto: string, t: number, ini: number, cy = 440, rot = -0.04) {
+  if (!texto.trim()) return;
+  const loc = t - ini;
+  ctx.save();
+  ctx.translate(XC, cy); ctx.rotate(rot); ctx.translate(-XC, -cy);
+  ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  // etiqueta con rotulador amarillo
+  let y = cy;
+  if (etiqueta) {
+    ctx.font = `bold 44px ${F_MANO}`;
+    const we = ctx.measureText(etiqueta).width;
+    const x = XC - we / 2;
+    const k = c01((loc - 0.05) / 0.25);
+    ctx.fillStyle = AMARILLO; ctx.globalAlpha = 0.95;
+    ctx.beginPath();
+    ctx.moveTo(x - 16, y + 4); ctx.lineTo(x - 16 + (we + 32) * k, y - 2); ctx.lineTo(x - 12 + (we + 28) * k, y + 30); ctx.lineTo(x - 18, y + 34);
+    ctx.closePath(); ctx.fill();
+    ctx.globalAlpha = c01((loc - 0.05) / 0.15);
+    ctx.fillStyle = '#26261F'; ctx.fillText(etiqueta, x, y + 10);
+    ctx.globalAlpha = 1;
+    apuntar(ctx, x - 20, y - 30, x + we + 20, y + 40);
+    y += 92;
+  }
+  // la frase, en blanco con sombra, apareciendo de izquierda a derecha como si la escribieras
+  ctx.font = `bold 66px ${F_MANO}`;
+  const ls = lineas(ctx, texto.trim(), 820).slice(0, 3);
+  const total = ls.join(' ').length;
+  const prog = c01((loc - 0.25) / (0.3 + total * 0.025)) * total;
+  let hecho = 0;
+  ls.forEach((l, q) => {
+    const w = ctx.measureText(l).width;
+    const x = XC - w / 2, yy = y + q * 80;
+    const frac = c01((prog - hecho) / Math.max(1, l.length));
+    hecho += l.length + 1;
+    apuntar(ctx, x - 10, yy - 44, x + w + 10, yy + 44);
+    if (frac <= 0) return;
+    ctx.save();
+    ctx.beginPath(); ctx.rect(x - 10, yy - 60, (w + 20) * frac, 130); ctx.clip();
+    ctx.lineJoin = 'round'; ctx.lineWidth = 10; ctx.strokeStyle = 'rgba(20,20,16,.75)';
+    ctx.strokeText(l, x, yy);
+    ctx.fillStyle = '#fff'; ctx.fillText(l, x, yy);
+    ctx.restore();
   });
+  ctx.restore();
 }
 
-const FICHA = [
-  { k: 'color', nombre: '🎨 COLOR', nota: 'notaColor' },
-  { k: 'textura', nombre: '🥛 TEXTURA', nota: 'notaTextura' },
-  { k: 'sabor', nombre: '👅 SABOR', nota: 'notaSabor' },
-] as const;
-
-function tarjetaFicha(ctx: Ctx, p: Project, t: number, ini: number, idx: number) {
-  const it = FICHA[idx];
-  const valor = (p.info[it.k] || '').toUpperCase();
-  const nota = p.info[it.nota];
-  pop(ctx, t, ini, CX, 500, () => {
-    const y = 330;
-    // progreso 1/3
-    for (let k = 0; k < 3; k++) {
-      ctx.fillStyle = k <= idx ? VERDE : 'rgba(255,255,255,.55)';
-      ctx.beginPath(); ctx.arc(CX - 40 + k * 40, y - 32, 10, 0, 7); ctx.fill();
-    }
-    ctx.font = f(40, 900);
-    const tw = ctx.measureText(it.nombre).width;
-    caja(ctx, CX - tw / 2 - 34, y, CX + tw / 2 + 34, y + 76, VERDE, 38);
-    ctx.fillStyle = VERDE_OSC; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(it.nombre, CX, y + 40);
-    if (!valor) return;
-    const { px, ls } = ajustar(ctx, valor, 76, ZS.x1 - ZS.x0 - 70);
-    const alto = ls.length * px * 1.1;
-    const y2 = y + 110, extra = nota ? 80 : 0;
-    caja(ctx, ZS.x0 + 6, y2, ZS.x1 - 6, y2 + alto + 60 + extra, CREMA);
-    ctx.fillStyle = VERDE_OSC; ctx.textBaseline = 'top'; ctx.font = f(px);
-    ls.forEach((l, k) => ctx.fillText(l, CX, y2 + 30 + k * px * 1.1));
-    if (nota) {
-      ctx.font = `60px ${FUENTE}`; ctx.textBaseline = 'middle';
-      const hojas = '🍃'.repeat(nota) + '⚪'.repeat(5 - nota);
-      ctx.fillText(hojas, CX, y2 + alto + 80);
-    }
-  });
-}
-
+/** Tu nota, a mano y rodeada con un círculo. */
 function tarjetaVeredicto(ctx: Ctx, p: Project, t: number, ini: number) {
-  const i = p.info;
-  pop(ctx, t, ini, CX, 630, () => {
-    const y0 = 300, y1 = 960;
-    caja(ctx, ZS.x0 + 6, y0, ZS.x1 - 6, y1, CREMA, 44);
-    ctx.textAlign = 'center'; ctx.textBaseline = 'top';
-    ctx.fillStyle = '#6e785a'; ctx.font = f(40, 800); ctx.fillText('VEREDICTO', CX, y0 + 40);
-    ctx.fillStyle = VERDE_OSC; ctx.font = f(220); ctx.fillText(i.nota || '?', CX, y0 + 105);
-    const pie = [i.bebida, i.precio, i.lugar].filter(Boolean).join(' · ');
-    const { px, ls } = ajustar(ctx, pie, 46, ZS.x1 - ZS.x0 - 80, 3);
-    ctx.fillStyle = '#46463c'; ctx.textBaseline = 'top'; ctx.font = f(px, 800);
-    ls.forEach((l, k) => ctx.fillText(l, CX, y0 + 420 + k * px * 1.15));
-    // llamada a guardar (los guardados empujan el vídeo)
-    const cta = '📌 GUÁRDALO PARA TU PRÓXIMO PLAN';
-    ctx.font = f(34, 800);
-    const cw = ctx.measureText(cta).width;
-    caja(ctx, CX - cw / 2 - 26, y1 + 30, CX + cw / 2 + 26, y1 + 96, VERDE_OSC, 33, false);
-    ctx.fillStyle = CREMA; ctx.textBaseline = 'middle'; ctx.fillText(cta, CX, y1 + 64);
-  });
+  const nota = (p.info.nota || '').trim();
+  if (!nota) return;
+  const loc = t - ini;
+  const cy = 600;
+  ctx.save();
+  ctx.translate(XC, cy); ctx.rotate(-0.05);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.globalAlpha = c01(loc / 0.15);
+  ctx.font = `bold 50px ${F_MANO}`;
+  ctx.lineJoin = 'round'; ctx.lineWidth = 9; ctx.strokeStyle = 'rgba(20,20,16,.75)';
+  ctx.strokeText('mi nota', 0, -170); ctx.fillStyle = '#fff'; ctx.fillText('mi nota', 0, -170);
+  const e = c01((loc - 0.1) / 0.3);
+  const sc = 0.3 + 0.7 * atras(e);
+  ctx.save(); ctx.scale(sc, sc);
+  ctx.font = `bold 190px ${F_SERIE}`;
+  ctx.lineWidth = 14; ctx.strokeText(nota, 0, 10);
+  ctx.fillStyle = '#fff'; ctx.fillText(nota, 0, 10);
+  const wn = ctx.measureText(nota).width;
+  ctx.restore();
+  // círculo de rotulador, dibujándose
+  const kc = c01((loc - 0.4) / 0.5);
+  if (kc > 0) {
+    ctx.strokeStyle = AMARILLO; ctx.lineWidth = 11; ctx.lineCap = 'round';
+    ctx.beginPath();
+    const rx = wn / 2 + 60, ry = 150;
+    const pasos = Math.max(2, Math.round(64 * kc));
+    for (let q = 0; q <= pasos; q++) {
+      const a = -2.2 + (q / 64) * Math.PI * 2.15;
+      const wob = 1 + 0.04 * Math.sin(q * 0.7);
+      const x = Math.cos(a) * rx * wob, y = Math.sin(a) * ry * wob + 10 + q * 0.25;
+      if (q === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+  apuntar(ctx, -wn / 2 - 80, -220, wn / 2 + 80, 180);
+  ctx.restore();
 }
 
 function tarjetaLibre(ctx: Ctx, txt: string, t: number, ini: number) {
-  if (!txt.trim()) return;
-  pop(ctx, t, ini, CX, 720, () => {
-    const { px, ls } = ajustar(ctx, txt.toUpperCase(), 70, ZS.x1 - ZS.x0 - 70, 3);
-    const alto = ls.length * px * 1.1;
-    const y = 720 - alto / 2;
-    caja(ctx, ZS.x0 + 6, y - 30, ZS.x1 - 6, y + alto + 24, CREMA);
-    ctx.fillStyle = VERDE_OSC; ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.font = f(px);
-    ls.forEach((l, k) => ctx.fillText(l, CX, y + k * px * 1.1));
-  });
+  notaMano(ctx, '', txt, t, ini, 720, -0.03);
 }
 
 /** Altura del centro de cada tarjeta (su sitio de siempre). */
 export const CENTRO_ROTULO: Record<Rotulo['tipo'], number> = {
-  gancho: 520, lugar: 900, comida: 360, color: 500, textura: 500, sabor: 500, veredicto: 630, libre: 720,
+  gancho: 1100, lugar: 1230, carta: 660, sitio: 520, bueno: 520, calidad: 520, consejo: 520, comida: 520,
+  color: 520, textura: 520, sabor: 520, veredicto: 600, libre: 760,
 };
 
 function dibujarRotulo(ctx: Ctx, p: Project, r: Rotulo, t: number, ini: number) {
@@ -261,21 +396,21 @@ function dibujarRotulo(ctx: Ctx, p: Project, r: Rotulo, t: number, ini: number) 
   if (e === 1 && !dx && !dy) return tarjeta(ctx, p, r, t, ini);
   const cy = CENTRO_ROTULO[r.tipo];
   ctx.save();
-  ctx.translate(CX + dx, cy + dy); ctx.scale(e, e); ctx.translate(-CX, -cy);
+  ctx.translate(XC + dx, cy + dy); ctx.scale(e, e); ctx.translate(-XC, -cy);
   tarjeta(ctx, p, r, t, ini);
   ctx.restore();
 }
 
 function tarjeta(ctx: Ctx, p: Project, r: Rotulo, t: number, ini: number) {
+  const i = p.info;
   switch (r.tipo) {
-    case 'gancho': return tarjetaGancho(ctx, p, t, ini);
+    case 'gancho': return introSerie(ctx, p, t, ini);
     case 'lugar': return tarjetaLugar(ctx, p, t, ini);
-    case 'comida': return tarjetaComida(ctx, p, t, ini);
-    case 'color': return tarjetaFicha(ctx, p, t, ini, 0);
-    case 'textura': return tarjetaFicha(ctx, p, t, ini, 1);
-    case 'sabor': return tarjetaFicha(ctx, p, t, ini, 2);
+    case 'carta': return tarjetaCarta(ctx, p, t, ini);
     case 'veredicto': return tarjetaVeredicto(ctx, p, t, ini);
     case 'libre': return tarjetaLibre(ctx, r.texto ?? '', t, ini);
+    case 'comida': return notaMano(ctx, ETIQUETA.comida!, [i.comida, i.precioComida && conEuro(i.precioComida)].filter(Boolean).join(' · '), t, ini);
+    default: return notaMano(ctx, ETIQUETA[r.tipo] ?? '', (i as any)[r.tipo] ?? '', t, ini);
   }
 }
 
@@ -341,5 +476,59 @@ export function dibujarCapas(ctx: Ctx, p: Project, t: number, gs: Word[][]) {
     try { dibujarRotulo(ctx, p, ro, t, a); } finally { apuntando = null; }
     if (ro.tipo === 'lugar' && !ro.pos) conLugar = true;
   }
-  if (p.subsOn && gs.length) subtitulos(ctx, gs, t, conLugar ? 1190 : 1120);
+  // con el nombre del sitio abajo, los subtítulos suben para no pisarlo
+  if (p.subsOn && gs.length) subtitulos(ctx, gs, t, conLugar ? 820 : 1120);
+}
+
+// ------------------------------------------------------------------ portada
+/**
+ * Portada del vídeo (1080×1920): tu foto, la intro de la serie arriba, el nombre del sitio y, abajo,
+ * el precio y tu nota en pegatinas. Todo lo importante cae dentro del recorte 4:5 de la cuadrícula de Instagram.
+ */
+export function dibujarPortada(ctx: Ctx, img: CanvasImageSource, iw: number, ih: number, p: Project, titulo: string, sujeto?: [number, number]) {
+  const seg = { id: '', clipId: '', section: 'gancho', start: 0, dur: 1, speed: 1, zoom: 'fijo', focus: [0.5, 0.45], crop: 1, bw: false, clipVol: 0, sujeto } as Segment;
+  ctx.save();
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+  dibujarPlano(ctx, img, iw, ih, seg, 0);
+  // oscurece un poco arriba y abajo para que se lean los textos
+  let g = ctx.createLinearGradient(0, 250, 0, 950);
+  g.addColorStop(0, 'rgba(0,0,0,.35)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, 950);
+  g = ctx.createLinearGradient(0, 1050, 0, 1700);
+  g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,.55)');
+  ctx.fillStyle = g; ctx.fillRect(0, 1050, W, 870);
+  // la intro de la serie, completa, en la parte de arriba
+  ctx.save(); ctx.translate(0, -600); introSerie(ctx, p, 99, 0); ctx.restore();
+  // el sitio
+  const tit = (titulo || p.info.lugar || '').trim();
+  if (tit) {
+    ctx.save();
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.shadowColor = 'rgba(0,0,0,.6)'; ctx.shadowBlur = 18;
+    let px = 130;
+    ctx.font = `italic ${px}px ${F_ELEG}`;
+    while (ctx.measureText(tit.toUpperCase()).width > 920 && px > 60) { px -= 6; ctx.font = `italic ${px}px ${F_ELEG}`; }
+    ctx.fillStyle = '#fff'; ctx.fillText(tit.toUpperCase(), XC, 1250);
+    if (p.info.zona) { ctx.font = `italic 56px ${F_ELEG}`; ctx.fillText(p.info.zona, XC, 1250 + px * 0.5 + 40); }
+    ctx.restore();
+  }
+  // pegatinas: precio y nota
+  const pegas: { txt: string; amarillo: boolean }[] = [];
+  if (p.info.precio) pegas.push({ txt: conEuro(p.info.precio), amarillo: true });
+  if (p.info.nota) pegas.push({ txt: p.info.nota, amarillo: false });
+  pegas.forEach((pg, k) => {
+    const cx = pegas.length === 1 ? XC : k === 0 ? 360 : 720, cy = 1500, rot = k === 0 ? -0.09 : 0.07;
+    ctx.save();
+    ctx.translate(cx, cy); ctx.rotate(rot);
+    ctx.font = `bold 72px ${F_SERIE}`;
+    const w = ctx.measureText(pg.txt).width + 70;
+    ctx.shadowColor = 'rgba(0,0,0,.4)'; ctx.shadowBlur = 20; ctx.shadowOffsetY = 8;
+    ctx.fillStyle = pg.amarillo ? AMARILLO : '#fff';
+    ctx.beginPath(); ctx.roundRect(-w / 2, -64, w, 128, 64); ctx.fill();
+    ctx.shadowColor = 'transparent';
+    ctx.fillStyle = '#26261F'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(pg.txt, 0, 4);
+    ctx.restore();
+  });
+  ctx.restore();
 }

@@ -2,19 +2,21 @@ export type Cat =
   | 'matcha' | 'vertido' | 'preparacion' | 'fachada' | 'interior'
   | 'carta' | 'comida' | 'persona' | 'arte' | 'nada';
 
+/** Partes del vídeo, en el orden de la serie (el «gancho» es la intro con tu voz y la máquina de escribir). */
 export type SectionId =
-  | 'gancho' | 'lugar' | 'ambiente' | 'preparacion' | 'sorbo' | 'comida' | 'ficha' | 'veredicto' | 'tomas';
+  | 'gancho' | 'lugar' | 'carta' | 'sorbo' | 'ficha' | 'comida' | 'veredicto' | 'ambiente' | 'preparacion' | 'tomas';
 
 export const SECCIONES: { id: SectionId; nombre: string; color: string }[] = [
-  { id: 'gancho', nombre: 'Gancho', color: '#e85d75' },
-  { id: 'lugar', nombre: 'Dónde', color: '#f0a33a' },
-  { id: 'ambiente', nombre: 'Ambiente', color: '#c9a227' },
-  { id: 'preparacion', nombre: 'Preparación', color: '#57b36a' },
-  { id: 'sorbo', nombre: 'Sorbo', color: '#2f9e8f' },
-  { id: 'ficha', nombre: 'Ficha', color: '#3d7dd8' },
+  { id: 'gancho', nombre: 'Intro', color: '#e85d75' },
+  { id: 'lugar', nombre: 'El sitio', color: '#f0a33a' },
+  { id: 'carta', nombre: 'Carta y precio', color: '#e0c341' },
+  { id: 'sorbo', nombre: 'Tú bebiendo', color: '#2f9e8f' },
+  { id: 'ficha', nombre: 'Tu matcha (removiendo)', color: '#3d7dd8' },
   { id: 'comida', nombre: 'Comida', color: '#d9773c' },
-  { id: 'veredicto', nombre: 'Veredicto', color: '#7b5cd6' },
-  { id: 'tomas', nombre: 'Tomas falsas', color: '#666' },
+  { id: 'veredicto', nombre: 'Tu opinión', color: '#7b5cd6' },
+  { id: 'ambiente', nombre: 'El local', color: '#c9a227' },
+  { id: 'preparacion', nombre: 'Cómo lo preparan', color: '#57b36a' },
+  { id: 'tomas', nombre: 'Parte graciosa', color: '#666' },
 ];
 
 export interface FrameInfo {
@@ -75,7 +77,13 @@ export interface Segment {
 
 /** Punto de la línea de tiempo pegado a un plano: si el plano se mueve o cambia de duración, el texto va con él. */
 export interface Ancla { seg: string; off: number; t: number }
-export type TipoRotulo = 'gancho' | 'lugar' | 'comida' | 'color' | 'textura' | 'sabor' | 'veredicto' | 'libre';
+export type TipoRotulo =
+  | 'gancho'    // la intro: «21 días probando / Matchas / Día N» a máquina de escribir
+  | 'lugar'     // nombre y dirección, como en el Día 1
+  | 'carta'     // pegatinas con lo que pediste y su precio
+  | 'sitio' | 'bueno' | 'calidad' | 'consejo' // notas a mano con tu opinión
+  | 'comida' | 'veredicto' | 'libre'
+  | 'color' | 'textura' | 'sabor'; // de versiones antiguas
 /** Un texto en pantalla (pista de textos del editor). */
 export interface Rotulo {
   id: string; tipo: TipoRotulo; texto?: string; a: Ancla; b: Ancla;
@@ -104,6 +112,14 @@ export interface Info {
   volveria: boolean;
   destacado: string;   // lo que más le gustó (texto libre)
   comida?: string;     // qué comiste (vacío si nada)
+  /** número de día de la serie («Día 4») */
+  dia?: number;
+  precioComida?: string;
+  /** tu opinión, con tus palabras (salen como notas a mano en el vídeo) */
+  bueno?: string;      // ¿está bueno?
+  calidad?: string;    // ¿se nota que es buen matcha?
+  sitio?: string;      // cómo es el local
+  consejo?: string;    // tu consejo para quien vaya
 }
 
 export interface Project {
@@ -143,6 +159,8 @@ export interface Project {
   musica?: Musica;
   /** Textos de publicación que has retocado (si no, se generan solos). */
   textos?: { tiktok?: string; instagram?: string };
+  /** portada: de qué vídeo y segundo sale la foto, y su título */
+  portada?: { clipId: string; t: number; titulo?: string; enVideo?: boolean };
   editado?: number;      // última vez que cambiaste algo en el editor
   finalCreado?: number;  // cuándo se creó el MP4 final guardado
 }

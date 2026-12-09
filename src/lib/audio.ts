@@ -3,6 +3,9 @@ import type { Musica, Project } from '../types';
 import { abrir, audioClip, type Abierto } from './media';
 import { duracionTotal, rangos } from './autoedit';
 import { generarMusica } from './musica';
+import { cargarIntro, clic, ding } from './intro';
+import { CLICS_INTRO, INTRO, tiemposLugar } from './serie';
+import { rangoRotulo, rotulosDe } from './rotulos';
 
 export const MUSICA0: Musica = { on: true, estilo: 'lofi', semilla: 1, vol: 1 };
 
@@ -75,6 +78,31 @@ export async function mezclar(
   }
   for (const a of abiertos.values()) a.input.dispose?.();
 
+  const r0 = rangos(p.segments);
+  // la intro: tu audio del Día 1 (voz + máquina de escribir); si aún no lo tienes, solo la máquina
+  const introFin = r0.gancho ? r0.gancho[1] : 0;
+  if (r0.gancho) {
+    const a = r0.gancho[0];
+    const intro = await cargarIntro();
+    if (intro) {
+      const n = off.createBufferSource(); n.buffer = intro;
+      const g = off.createGain();
+      const d = Math.min(intro.duration, introFin - a + 0.25);
+      g.gain.setValueAtTime(1, a); g.gain.setValueAtTime(1, a + d - 0.06); g.gain.linearRampToValueAtTime(0, a + d);
+      n.connect(g).connect(salida); n.start(a, 0, d);
+    } else {
+      for (const c of CLICS_INTRO) clic(off, salida, a + c, 0.55);
+      ding(off, salida, a + INTRO.ding);
+    }
+  }
+  // la dirección se escribe a máquina (muy flojito, por debajo de tu voz)
+  const rl = rotulosDe(p).find((x) => x.tipo === 'lugar');
+  if (rl && p.info.lugar) {
+    const [a] = rangoRotulo(p.segments, rl);
+    const tl = tiemposLugar(p.info.lugar.trim(), (p.info.zona || '').trim());
+    [...tl.nombre, ...tl.dir].forEach((x, k) => { if (k % 2 === 0) clic(off, salida, a + x, 0.12); });
+  }
+
   if (voz && p.voz) {
     const n = off.createBufferSource();
     n.buffer = voz;
@@ -85,9 +113,9 @@ export async function mezclar(
     const g = off.createGain();
     g.gain.value = 1.6;
     n.connect(hp).connect(comp).connect(g).connect(salida);
-    const r = rangos(p.segments);
-    const finVoz = r.tomas ? r.tomas[0] : total;
-    n.start(0, p.voz.offset, Math.max(0, finVoz));
+    // tu voz en off empieza justo después de la intro
+    const finVoz = r0.tomas ? r0.tomas[0] : total;
+    n.start(introFin, p.voz.offset, Math.max(0, finVoz - introFin));
   }
 
   const r = rangos(p.segments);
@@ -103,13 +131,15 @@ export async function mezclar(
     const g = off.createGain();
     const hayVoz = !!(voz && p.voz && p.palabras.length);
     const alto = (hayVoz ? 0.2 : 0.3) * m.vol, bajo = 0.09 * m.vol;
+    // la música entra después de la intro (la intro suena tal cual, como en el Día 1)
     g.gain.setValueAtTime(0, 0);
-    g.gain.linearRampToValueAtTime(alto, 0.4);
+    g.gain.setValueAtTime(0, introFin);
+    g.gain.linearRampToValueAtTime(alto, introFin + 0.4);
     if (hayVoz) {
       // tramos con voz (uniendo pausas cortas)
       const tramos: [number, number][] = [];
       for (const w of p.palabras) {
-        const a = Math.max(0.4, w.a - 0.12), b = w.b + 0.3;
+        const a = Math.max(introFin + 0.4, w.a - 0.12), b = w.b + 0.3;
         const u = tramos[tramos.length - 1];
         if (u && a <= u[1] + 0.35) u[1] = Math.max(u[1], b); else tramos.push([a, b]);
       }
@@ -121,7 +151,7 @@ export async function mezclar(
         g.gain.linearRampToValueAtTime(alto, Math.min(b + 0.25, finMus - 0.45));
       }
     }
-    g.gain.setValueAtTime(alto, Math.max(0.5, finMus - 0.45));
+    g.gain.setValueAtTime(alto, Math.max(introFin + 0.5, finMus - 0.45));
     g.gain.linearRampToValueAtTime(0, finMus);
     n.connect(g).connect(salida);
     n.start(0);
@@ -134,12 +164,13 @@ export async function mezclar(
     o.frequency.value = 1000;
     const g = off.createGain();
     const a = r.tomas[0];
+    // el pitido, como en el Día 1: fuerte y de medio segundo
     g.gain.setValueAtTime(0, a);
-    g.gain.linearRampToValueAtTime(0.22, a + 0.01);
-    g.gain.setValueAtTime(0.22, a + 0.4);
-    g.gain.linearRampToValueAtTime(0, a + 0.42);
+    g.gain.linearRampToValueAtTime(0.32, a + 0.01);
+    g.gain.setValueAtTime(0.32, a + 0.55);
+    g.gain.linearRampToValueAtTime(0, a + 0.57);
     o.connect(g).connect(salida);
-    o.start(a); o.stop(a + 0.45);
+    o.start(a); o.stop(a + 0.6);
   }
   const buf = await off.startRendering();
   // recorte suave de los picos que se escapen al limitador (si subes mucho un clip, que no cruja)

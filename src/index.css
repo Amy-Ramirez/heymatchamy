@@ -174,3 +174,30 @@ textarea { resize: vertical; }
 .recorte-cursor { position: absolute; top: -6px; bottom: -6px; width: 2px; margin-left: -1px; background: #e33; pointer-events: none; }
 .recorte-datos { display: flex; justify-content: space-between; font-size: 13px; margin: 8px 0 2px; color: var(--suave); }
 .recorte-datos b { color: var(--tinta); }
+
+/* ---- formato de la serie: pasos y ayudas */
+.pasos-inicio { margin: 4px 0 8px; padding-left: 22px; color: var(--suave); font-size: 14px; line-height: 1.6; }
+.aviso-intro { border-color: #e0c341; background: #fffbe0; cursor: pointer; }
+.aviso-intro p { margin: 6px 0; font-size: 14px; }
+.aviso-intro .enlace { font-weight: 700; color: var(--verde); }
+@media (prefers-color-scheme: dark) { .aviso-intro { background: #2b2a17; } .aviso-intro .enlace { color: var(--matcha); } }
+.ranking { padding-left: 34px; line-height: 1.8; }
+.ranking b { display: inline-block; min-width: 58px; }
+.titulo-nuevo { align-items: center; }
+.titulo-nuevo h1 { margin: 6px 0; }
+.dia { display: flex; align-items: center; gap: 6px; background: var(--tarjeta); border: 1px solid var(--borde); border-radius: 999px; padding: 4px; }
+.dia b { min-width: 64px; text-align: center; }
+.paso { display: flex; align-items: center; gap: 8px; margin: 22px 0 4px; font-size: 17px; }
+.paso i { font-style: normal; display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--verde); color: #fff; font-size: 14px; }
+.fila.dos { align-items: flex-end; }
+.fila.dos .campo { flex: 1 1 0; min-width: 0; }
+.fila.dos .campo:last-child { flex: 0 0 96px; }
+.etq-campo { display: block; font-size: 13px; font-weight: 600; color: var(--suave); margin-bottom: 6px; }
+.siguiente { display: block; width: 100%; text-align: left; border: 1px solid #b9d98c; background: #eef8e0; color: var(--tinta); border-radius: 12px; padding: 10px 12px; margin: 0 0 10px; font-size: 14px; cursor: pointer; }
+.siguiente b { color: var(--verde); }
+@media (prefers-color-scheme: dark) { .siguiente { background: #22301a; border-color: #3d5a28; } .siguiente b { color: var(--matcha); } }
+.portada-fila { display: flex; gap: 12px; align-items: flex-start; }
+.portada-fila canvas { width: 120px; height: 213px; border-radius: 10px; background: #000; flex: 0 0 auto; }
+.portada-fila .galeria img { width: 48px; height: 85px; }
+.check { display: flex; gap: 8px; align-items: flex-start; font-size: 14px; margin: 8px 0; }
+.check input { margin-top: 3px; }
