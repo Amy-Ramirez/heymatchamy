@@ -34,6 +34,55 @@ function guionEn(p: Project, s: SectionId, ini: number, fin: number): Word[] {
   return out;
 }
 
+/**
+ * Los tramos en los que hablas (por el volumen), en segundos de la grabación.
+ * No necesita ningún «cerebro»: es instantáneo y no gasta memoria.
+ */
+export function tramosVoz(buf: AudioBuffer, desde = 0): [number, number][] {
+  const sr = buf.sampleRate, x = buf.getChannelData(0), paso = Math.round(sr * 0.02);
+  const e: number[] = [];
+  for (let i = 0; i + paso <= x.length; i += paso) { let s = 0; for (let k = i; k < i + paso; k++) s += x[k] * x[k]; e.push(Math.sqrt(s / paso)); }
+  if (!e.length) return [];
+  const ord = [...e].sort((a, b) => a - b);
+  const ruido = ord[Math.floor(ord.length * 0.2)], pico = ord[Math.floor(ord.length * 0.95)];
+  const umbral = Math.max(0.004, ruido + (pico - ruido) * 0.18);
+  const out: [number, number][] = [];
+  e.forEach((v, i) => {
+    const t = i * 0.02;
+    if (t < desde || v < umbral) return;
+    const u = out[out.length - 1];
+    if (u && t - u[1] < 0.3) u[1] = t + 0.02; // pausas cortas: el mismo tramo
+    else out.push([t, t + 0.02]);
+  });
+  return out.filter(([a, b]) => b - a >= 0.12);
+}
+
+/**
+ * El guion de esas partes repartido al ritmo de tu voz: así los subtítulos salen al momento,
+ * sin esperar a que la app escuche tus palabras exactas (que en el iPhone puede quedarse sin memoria).
+ */
+export function guionAlRitmo(q: Project, buf: AudioBuffer, secciones: SectionId[], desde = 0): Word[] {
+  const ws = secciones.flatMap((s) => palabras(q.guion[s] ?? ''));
+  const tr = tramosVoz(buf, desde);
+  const total = tr.reduce((s, [a, b]) => s + b - a, 0);
+  if (!ws.length || total < 0.3) return [];
+  const peso = ws.map((w) => w.length + 2), tot = peso.reduce((x, y) => x + y, 0);
+  // posición dentro del tiempo hablado → segundo de la grabación
+  const aTiempo = (f: number) => {
+    let r = f * total;
+    for (const [a, b] of tr) { if (r <= b - a) return a + r; r -= b - a; }
+    return tr[tr.length - 1][1];
+  };
+  const out: Word[] = [];
+  let acc = 0;
+  ws.forEach((w, k) => {
+    const a = aTiempo(acc / tot); acc += peso[k];
+    const b = aTiempo(acc / tot);
+    out.push({ w, a: +a.toFixed(3), b: +Math.max(a + 0.05, b - 0.02).toFixed(3) });
+  });
+  return out;
+}
+
 /** Subtítulos que salen en el vídeo: los de tu voz o, si no hay voz, los del guion. */
 export function palabrasDe(p: Project): Word[] {
   if (p.palabras.length || p.modo === 'editado' || hayVoz(p)) return p.palabras;

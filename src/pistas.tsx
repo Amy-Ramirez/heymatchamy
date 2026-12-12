@@ -7,7 +7,7 @@ import { duracionTotal, uid } from './lib/autoedit';
 import { anclaEn, NOMBRE_ROTULO, rangoRotulo, rotulosDe, tiempoAncla } from './lib/rotulos';
 import { COLORES, ETIQUETA } from './lib/render';
 
-export type Cambiar = (fn: (q: Project) => void, guardar?: boolean) => void;
+export type Cambiar = (fn: (q: Project) => void, guardar?: boolean) => void | Promise<unknown>;
 
 const PX = 60; // píxeles por segundo en la línea de tiempo
 const MIN = 0.3; // duración mínima de un clip o de un texto

@@ -7,18 +7,18 @@ import { ajustes, guardarAjustes, type Ajustes } from './lib/ajustes';
 import { ESTILOS } from './lib/musica';
 import { montar, candidatasTomas, segTomas, uid, rangos, duracionTotal, mejoresVentanas, PLANTILLA_V } from './lib/autoedit';
 import { guionPorDefecto, textoPublicacion, ORDEN_VOZ, type Red } from './lib/guion';
-import { aplicarVoz, ajustarAlGuion, hayVoz } from './lib/voz';
+import { aplicarVoz, ajustarAlGuion, guionAlRitmo, hayVoz } from './lib/voz';
 import { aprenderDe, dichoAntes, frasesTuyas, olvidar, prefMusica, prefSubs, resumenAprendido } from './lib/aprender';
 import { corregirSubs, prepararEditado, recortarSubs } from './lib/editado';
-import { procesarNota } from './lib/nota';
+import { escucharNota } from './lib/nota';
 import { bandera, ciudadDe, conMoneda, diaDe, notaNum } from './lib/serie';
 import { extraerIntro, hayIntro, quitarIntro, cargarIntro } from './lib/intro';
 import { Player } from './lib/player';
 import { Pistas, EditarPlano, EditarRotulo, nuevoTexto, conRotulos, type Cambiar } from './pistas';
 import { rotulosDe, normalizar, rotulosPorDefecto } from './lib/rotulos';
 import { aplicarSugerencia, sugerir } from './lib/sugerencias';
-import { mezclar, decodificar, inicioVoz, MUSICA0 } from './lib/audio';
-import { transcribir } from './lib/ai';
+import { mezclar, decodificar, inicioVoz, a16k, MUSICA0 } from './lib/audio';
+import { revisarCierre, transcribir } from './lib/ai';
 import { abrir, audioMono } from './lib/media';
 import { exportar } from './lib/export';
 import { W, H, recuadrosDe, CENTRO_ROTULO, dibujarPortada } from './lib/render';
@@ -209,9 +209,6 @@ function Nuevo({ id, volver, montar: irMontar }: { id?: string; volver: () => vo
   const [recorte, setRecorte] = useState<{ blob: Blob; clipId: string; inicial?: { start: number; dur: number } } | null>(null);
   const infoRef = useRef(info); infoRef.current = info;
   const autoRef = useRef<Project['auto']>({});
-  const [notaEst, setNotaEst] = useState('');
-  const [grabNota, setGrabNota] = useState(false);
-  const recNota = useRef<MediaRecorder | null>(null);
 
   // proyecto existente (reanudar) o número de día para uno nuevo
   useEffect(() => {
@@ -221,7 +218,6 @@ function Nuevo({ id, volver, montar: irMontar }: { id?: string; volver: () => vo
         if (!q) return volver();
         setP(q); setInfo({ ...INFO0(diaDe(q)), ...q.info }); autoRef.current = q.auto ?? {};
         if (q.pendientes?.length) arrancar(id);
-        if (q.notaVoz?.estado === 'pendiente') escucharNota(id);
       } else {
         // el día siguiente al último que hiciste (el Día 1 ya está publicado)
         const ps = await listarProyectos();
@@ -264,37 +260,6 @@ function Nuevo({ id, volver, montar: irMontar }: { id?: string; volver: () => vo
     await guardarProyecto(q);
     setPid(q.id); setP(q);
     return q.id;
-  }
-
-  // ---- la nota de voz: la cuentas y se rellena todo
-  async function guardarNota(b: Blob) {
-    const id = await asegurarProyecto();
-    setNotaEst('Guardando tu nota…');
-    await guardarArchivo(`${id}/nota`, b);
-    const q = await actualizarProyecto(id, (x) => { x.notaVoz = { estado: 'pendiente' }; });
-    if (q) setP(q);
-    escucharNota(id);
-  }
-  async function escucharNota(id: string) {
-    try {
-      const r = await procesarNota(id, ajustes().ciudad || 'Madrid', setNotaEst);
-      if (r) setInfo((i) => ({ ...i, ...r.info }));
-      const q = await cargarProyecto(id);
-      if (q) setP(q);
-      setNotaEst('');
-    } catch (e) { setNotaEst('No he podido escuchar tu nota: ' + (e as Error).message); }
-  }
-  async function grabarNota() {
-    if (grabNota) { recNota.current?.stop(); return; }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const tipo = MediaRecorder.isTypeSupported('audio/mp4') ? 'audio/mp4' : 'audio/webm';
-      const m = new MediaRecorder(stream, { mimeType: tipo });
-      const trozos: Blob[] = [];
-      m.ondataavailable = (e) => trozos.push(e.data);
-      m.onstop = () => { stream.getTracks().forEach((t) => t.stop()); setGrabNota(false); guardarNota(new Blob(trozos, { type: tipo })); };
-      recNota.current = m; m.start(); setGrabNota(true); setNotaEst('');
-    } catch (e) { setNotaEst('No puedo usar el micrófono: ' + (e as Error).message); }
   }
 
   async function elegirVideos(fs: File[]) {
@@ -355,21 +320,6 @@ function Nuevo({ id, volver, montar: irMontar }: { id?: string; volver: () => vo
         </div>
       </div>
 
-      <div class="tarjeta nota-voz">
-        <b>🎙 ¿Sin ganas de rellenar? Cuéntamelo</b>
-        <p class="suave">Graba una nota de voz en la cafetería (aquí o en Notas de voz, y la subes luego) diciendo dónde estás, qué pediste y cuánto costó, qué te pareció el matcha, cómo es el sitio, tu consejo y tu nota. Como hablas tú: yo relleno todo lo de abajo.</p>
-        <div class="fila">
-          <button class={grabNota ? 'btn rec' : 'btn'} onClick={grabarNota}>{grabNota ? '■ Parar y rellenar' : '🎙 Grabar nota'}</button>
-          {!grabNota && <label class="btn sec subir-audio">📁 Subir nota<input type="file" accept="audio/*,video/*" onChange={(e) => { const x = (e.target as HTMLInputElement).files?.[0]; if (x) guardarNota(x); (e.target as HTMLInputElement).value = ''; }} /></label>}
-        </div>
-        {notaEst && <p class="estado">{notaEst}</p>}
-        {!notaEst && p?.notaVoz?.estado === 'hecha' && <details class="oido">
-          <summary>✅ {p.notaVoz.entendido?.length ? `He rellenado: ${p.notaVoz.entendido.join(', ')}` : 'Te he escuchado, pero no he sacado datos: rellénalos abajo'}. Revísalo abajo.</summary>
-          <p class="suave">Lo que oí: «{p.notaVoz.texto}»</p>
-        </details>}
-        {!notaEst && p?.notaVoz?.estado === 'error' && <p class="aviso">No pude escuchar la nota ({p.notaVoz.error}). Vuelve a subirla.</p>}
-      </div>
-
       <h3 class="paso"><i>1</i> Tus vídeos</h3>
       <label class="subir">
         <input type="file" accept="video/*" multiple onChange={(e) => { const i = e.target as HTMLInputElement; elegirVideos([...(i.files ?? [])]); i.value = ''; }} />
@@ -385,6 +335,7 @@ function Nuevo({ id, volver, montar: irMontar }: { id?: string; volver: () => vo
         </div>
       )}
 
+      <p class="suave pista-nota">💡 ¿Sin ganas de rellenar lo de abajo? Déjalo y, cuando esté montado, en «🎙 Voz» → «Cuéntamelo» me lo dices en una nota de voz y lo relleno yo.</p>
       <h3 class="paso"><i>2</i> El sitio</h3>
       <div class="tarjeta">
         <Campo l="Cafetería" v={info.lugar} on={(v) => set('lugar', v)} ph="Nombre de la cafetería" />
@@ -500,20 +451,13 @@ function Recortador({ blob, inicial, listo, cancelar }: { blob: Blob; inicial?: 
 function Montando({ id, listo, volver }: { id: string; listo: () => void; volver: () => void }) {
   const [e, setE] = useState<Estado | null>(null);
   const [fallo, setFallo] = useState('');
-  const [nota, setNota] = useState('');
   useEffect(() => suscribir((x) => { if (x?.id === id) setE(x); }), [id]);
   useEffect(() => {
     let vivo = true;
     (async () => {
       await pantallaEncendida(true);
-      let p = await esperarFin(id);
+      const p = await esperarFin(id);
       if (!vivo) return;
-      // la nota de voz rellena los datos antes de montar (si aún no se había escuchado)
-      if (p?.notaVoz?.estado === 'pendiente') {
-        try { await procesarNota(id, ajustes().ciudad || 'Madrid', (m) => vivo && setNota(m)); } catch { /* se queda con lo que hay */ }
-        p = await cargarProyecto(id);
-        setNota('');
-      }
       if (!p || !p.clips.some((c) => !c.soloGraciosa)) { setFallo('No he podido leer ninguno de los vídeos. Prueba a elegirlos otra vez.'); return; }
       await actualizarProyecto(id, (q) => {
         q.tomasCands = candidatasTomas(q.clips);
@@ -541,7 +485,7 @@ function Montando({ id, listo, volver }: { id: string; listo: () => void; volver
       <h2>Montando tu vídeo</h2>
       {fallo ? <><p>{fallo}</p><button class="btn" onClick={volver}>Volver</button></> : <>
         <div class="barra"><div style={{ width: `${Math.round(f * 100)}%` }} /></div>
-        <p>{nota || (e?.activo ? e.msg : 'Eligiendo los mejores planos…')}</p>
+        <p>{e?.activo ? e.msg : 'Eligiendo los mejores planos…'}</p>
         <p class="suave">Estoy viendo cada clip: dónde está el matcha, la fachada, tu sorbo, la comida… Deja la app abierta y el móvil sin bloquear. Si se cierra, al volver sigue donde lo dejó.</p>
       </>}
     </div>
@@ -695,6 +639,18 @@ function Editor({ id, salir }: { id: string; salir: () => void }) {
       }
       const vb = await cargarArchivo(`${pr.id}/voz`);
       if (vb && pr.voz) voz.current = await decodificar(vb).catch(() => null);
+      // voz grabada sin subtítulos (p. ej. el iPhone cerró la app al escucharla): el guion a tu ritmo, al momento
+      const sinSubs = (pr.voz && !pr.dicho?.length && voz.current) || Object.entries(pr.partes ?? {}).some(([sec, x]) => !x?.dicho.length && partes.current.has(sec));
+      if (sinSubs) {
+        pr = (await actualizarProyecto(id, (q) => {
+          if (q.voz && !q.dicho?.length && voz.current) { q.dicho = guionAlRitmo(q, voz.current, ORDEN_VOZ, q.voz.offset); q.dichoAprox = true; }
+          for (const [sec, x] of Object.entries(q.partes ?? {}) as [SectionId, NonNullable<Project['partes']>[SectionId]][]) {
+            const b = partes.current.get(sec);
+            if (x && !x.dicho.length && b) { x.dicho = guionAlRitmo(q, b, [sec], x.offset); x.aprox = true; }
+          }
+          aplicarVoz(q);
+        })) ?? pr;
+      }
       const mb = pr.musica?.propia ? await cargarArchivo(`${pr.id}/musica`) : undefined;
       if (mb) propia.current = await decodificar(mb).catch(() => null);
       setBlobs(m); setP(pr);
@@ -740,7 +696,7 @@ function Editor({ id, salir }: { id: string; salir: () => void }) {
     if (q.rotulos) normalizar(q.segments, q.rotulos);
     pRef.current = q;
     setP(q);
-    if (guardar) guardarProyecto(q);
+    if (guardar) return guardarProyecto(q);
   };
 
   useEffect(() => { if (pl.current) { pl.current.marcado = selR; if (!playing) pl.current.dibujar(); } }, [selR, p]);
@@ -976,24 +932,22 @@ function PanelTextos({ p, cambiar, anadirTexto }: { p: Project; cambiar: Cambiar
 }
 
 // ------------------------------------------------------------------ Voz
-/** Audio a 16 kHz mono (lo que necesita el transcriptor). */
-async function a16k(buf: AudioBuffer) {
-  const oc = new OfflineAudioContext(1, Math.ceil(buf.duration * 16000), 16000);
-  const s = oc.createBufferSource(); s.buffer = buf; s.connect(oc.destination); s.start();
-  return (await oc.startRendering()).getChannelData(0);
-}
 const nombreSec = (s: SectionId) => SECCIONES.find((x) => x.id === s)?.nombre ?? s;
 
 function PanelVoz({ p, cambiar, vozRef, partesRef, player, setOcupado }: {
-  p: Project; cambiar: (fn: (q: Project) => void) => void; vozRef: { current: AudioBuffer | null };
+  p: Project; cambiar: Cambiar; vozRef: { current: AudioBuffer | null };
   partesRef: { current: Map<string, AudioBuffer> }; player: { current: Player | null }; setOcupado: (s: string) => void;
 }) {
   const [grabando, setGrabando] = useState<SectionId | 'todo' | null>(null);
   const [estado, setEstado] = useState('');
+  const [escuchando, setEscuchando] = useState(false);
+  // si el iPhone cerró la app la última vez mientras escuchaba tu voz, se avisa (y ya se usa el modo ligero)
+  const [cerro] = useState(() => revisarCierre());
   const rec = useRef<MediaRecorder | null>(null);
   const trozos = useRef<Blob[]>([]);
   const r = rangos(p.segments);
   const secs = ORDEN_VOZ.filter((s) => r[s]);
+  const NO_EXACTOS = 'Se quedan los subtítulos del guion al ritmo de tu voz. Si una palabra no cuadra, tócala en «Textos» para cambiarla.';
 
   async function procesar(blob: Blob) {
     setEstado('Guardando tu voz…');
@@ -1001,20 +955,30 @@ function PanelVoz({ p, cambiar, vozRef, partesRef, player, setOcupado }: {
     const buf = await decodificar(blob);
     vozRef.current = buf;
     const off = inicioVoz(buf);
-    // la voz queda guardada YA (aunque luego el móvil cierre la app al crear los subtítulos)
-    cambiar((q) => { q.voz = { offset: off, dur: buf.duration }; q.dicho = undefined; q.palabras = []; q.vozMapa = undefined; });
+    // al momento: tu voz y los subtítulos del guion a tu ritmo (queda guardado aunque luego el iPhone cierre la app)
+    await cambiar((q) => {
+      q.voz = { offset: off, dur: buf.duration };
+      q.dicho = guionAlRitmo(q, buf, ORDEN_VOZ, off); q.dichoAprox = true;
+      q.palabras = []; q.vozMapa = undefined;
+      aplicarVoz(q);
+    });
     await subtitular(buf);
   }
 
-  /** Crea los subtítulos y ajusta el vídeo a tu voz (lo que más memoria gasta: va aparte). */
+  /** Escucha tus palabras exactas y ajusta los subtítulos (lo que más memoria gasta: va aparte). */
   async function subtitular(buf: AudioBuffer) {
-    setEstado('Tu voz está guardada ✅ Ahora creo los subtítulos…');
+    setEstado('✅ Tu voz ya está puesta, con subtítulos. Ahora los ajusto a lo que has dicho exactamente…');
+    setEscuchando(true);
     // suelta los vídeos y el sonido del reproductor para dejar memoria al transcriptor
     player.current?.dormir();
-    const dicho = await transcribir(await a16k(buf), (m) => setEstado(m));
-    setEstado('Sincronizando el vídeo con tu voz…');
-    cambiar((q) => { q.dicho = dicho; aplicarVoz(q); });
-    setEstado('¡Listo! Dale al ▶ para verlo con tu voz y subtítulos.');
+    try {
+      const dicho = await transcribir(a16k(buf), (m) => setEstado(m));
+      if (!dicho.length) throw new Error('no he oído palabras');
+      await cambiar((q) => { q.dicho = dicho; q.dichoAprox = false; aplicarVoz(q); });
+      setEstado('¡Listo! Dale al ▶ para verlo con tu voz y subtítulos.');
+    } catch (e) {
+      setEstado(`No he podido escuchar tus palabras exactas (${(e as Error).message}). ${NO_EXACTOS}`);
+    } finally { setEscuchando(false); }
   }
 
   /** Una sola parte, grabada otra vez: sustituye a esa parte de la grabación entera. */
@@ -1024,16 +988,37 @@ function PanelVoz({ p, cambiar, vozRef, partesRef, player, setOcupado }: {
     const buf = await decodificar(blob);
     partesRef.current.set(sec, buf);
     const off = inicioVoz(buf);
-    cambiar((q) => {
-      q.partes = { ...q.partes, [sec]: { offset: off, dur: buf.duration, dicho: [] } };
+    await cambiar((q) => {
+      q.partes = { ...q.partes, [sec]: { offset: off, dur: buf.duration, dicho: guionAlRitmo(q, buf, [sec], off), aprox: true } };
       q.sinVoz = (q.sinVoz ?? []).filter((x) => x !== sec);
       aplicarVoz(q);
     });
-    setEstado('Guardada ✅ Ahora pongo sus subtítulos…');
+    await subtitularParte(sec, buf);
+  }
+  async function subtitularParte(sec: SectionId, buf: AudioBuffer) {
+    setEstado(`✅ «${nombreSec(sec)}» ya tiene tu voz y subtítulos. Ahora los ajusto a lo que has dicho…`);
+    setEscuchando(true);
     player.current?.dormir();
-    const dicho = await transcribir(await a16k(buf), (m) => setEstado(m));
-    cambiar((q) => { const pa = q.partes?.[sec]; if (pa) pa.dicho = dicho; aplicarVoz(q); });
-    setEstado(`¡Listo! «${nombreSec(sec)}» ya tiene tu voz nueva.`);
+    try {
+      const dicho = await transcribir(a16k(buf), (m) => setEstado(m));
+      if (!dicho.length) throw new Error('no he oído palabras');
+      await cambiar((q) => { const pa = q.partes?.[sec]; if (pa) { pa.dicho = dicho; pa.aprox = false; } aplicarVoz(q); });
+      setEstado(`¡Listo! «${nombreSec(sec)}» ya tiene tu voz nueva.`);
+    } catch (e) {
+      setEstado(`No he podido escuchar tus palabras exactas (${(e as Error).message}). ${NO_EXACTOS}`);
+    } finally { setEscuchando(false); }
+  }
+  const aproximadas = (p.voz && p.dichoAprox) || Object.values(p.partes ?? {}).some((x) => x?.aprox);
+  async function ajustarTodo() {
+    if (p.voz && p.dichoAprox) {
+      const buf = vozRef.current;
+      if (!buf) { setEstado('No encuentro la voz guardada: grábala otra vez.'); return; }
+      await subtitular(buf);
+    }
+    for (const [sec, pa] of Object.entries(p.partes ?? {}) as [SectionId, NonNullable<Project['partes']>[SectionId]][]) {
+      const buf = partesRef.current.get(sec);
+      if (pa?.aprox && buf) await subtitularParte(sec, buf);
+    }
   }
 
   if (import.meta.env.DEV) {
@@ -1073,15 +1058,12 @@ function PanelVoz({ p, cambiar, vozRef, partesRef, player, setOcupado }: {
     <div>
       <button class={grabando === 'todo' ? 'btn grande rec' : 'btn grande'} disabled={!!grabando && grabando !== 'todo'} onClick={() => grabar('todo')}>
         {grabando === 'todo' ? '■ Parar y guardar' : p.voz ? '🎙 Grabar todo otra vez' : '🎙 Grabar voz'}</button>
-      <label class="btn sec subir-audio">📁 Subir nota de voz<input type="file" accept="audio/*,video/*" onChange={(e) => { const f = (e.target as HTMLInputElement).files?.[0]; if (f) procesar(f).catch((er) => setEstado('Error: ' + er.message)); (e.target as HTMLInputElement).value = ''; }} /></label>
+      {cerro && !estado && <p class="aviso">La última vez el iPhone cerró la app mientras escuchaba tu voz (le faltó memoria). Tu voz y los subtítulos del guion se guardaron; para ajustarlos a tus palabras exactas ahora uso un modo más ligero.</p>}
       {estado && <p class="estado">{estado}</p>}
-      {p.voz && !estado && <p class="estado">✅ Tienes una voz guardada ({Math.round(p.voz.dur)} s){p.palabras.length ? ' con subtítulos.' : '.'}</p>}
-      {!hayVoz(p) && <p class="suave">Sin grabar, el vídeo ya sale terminado con el guion en subtítulos. Si grabas, se oye tu voz y los subtítulos salen de lo que digas.</p>}
-      {p.voz && !p.dicho && (!estado || estado.startsWith('Error')) && <button class="btn sec" onClick={async () => {
-        const buf = vozRef.current;
-        if (!buf) { setEstado('No encuentro la voz guardada: grábala otra vez.'); return; }
-        subtitular(buf).catch((er) => setEstado('Error: ' + er.message));
-      }}>🔤 Crear los subtítulos con mi voz</button>}
+      {p.voz && !estado && <p class="estado">✅ Tienes una voz guardada ({Math.round(p.voz.dur)} s){p.palabras.length ? ' con subtítulos' : ''}{p.dichoAprox ? ' (del guion, a tu ritmo)' : ''}.</p>}
+      {!hayVoz(p) && <p class="suave">Sin grabar, el vídeo ya sale terminado con el guion en subtítulos. Si grabas, se oye tu voz y los subtítulos van a tu ritmo.</p>}
+      {aproximadas && !escuchando && !grabando && <button class="btn sec" onClick={() => ajustarTodo().catch((er) => setEstado('Error: ' + er.message))}>🔤 Ajustar los subtítulos a lo que dije exactamente</button>}
+      <Cuentame p={p} cambiar={cambiar} player={player} ocupado={!!grabando || escuchando} />
       <p class="suave">Empieza directamente por «Hoy hemos venido a…»: el «21 días probando matchas» ya lo pone la app con tu audio del Día 1. Lee con tu tono normal; no hace falta clavarlo, el vídeo se ajusta a tu voz y lo que improvises sale en los subtítulos.</p>
       <GuionSeguido p={p} cambiar={cambiar} secciones={secs} />
 
@@ -1109,6 +1091,53 @@ function PanelVoz({ p, cambiar, vozRef, partesRef, player, setOcupado }: {
         cambiar((q) => { q.voz = undefined; q.palabras = []; q.dicho = undefined; q.partes = undefined; q.sinVoz = undefined; q.vozMapa = undefined; });
         setOcupado('');
       }}>Quitar toda la voz</button>}
+    </div>
+  );
+}
+
+/** «Cuéntamelo»: una nota de voz con lo que pediste y qué te pareció; rellena los datos y rehace el guion y los textos. */
+function Cuentame({ p, cambiar, player, ocupado }: { p: Project; cambiar: Cambiar; player: { current: Player | null }; ocupado: boolean }) {
+  const [grab, setGrab] = useState(false);
+  const [est, setEst] = useState('');
+  const rec = useRef<MediaRecorder | null>(null);
+  async function grabar() {
+    if (grab) { rec.current?.stop(); return; }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const tipo = MediaRecorder.isTypeSupported('audio/mp4') ? 'audio/mp4' : 'audio/webm';
+      const m = new MediaRecorder(stream, { mimeType: tipo });
+      const trozos: Blob[] = [];
+      m.ondataavailable = (e) => trozos.push(e.data);
+      m.onstop = () => { stream.getTracks().forEach((t) => t.stop()); setGrab(false); escuchar(new Blob(trozos, { type: tipo })); };
+      rec.current = m; m.start(); setGrab(true); setEst('');
+    } catch (e) { setEst('No puedo usar el micrófono: ' + (e as Error).message); }
+  }
+  async function escuchar(b: Blob) {
+    player.current?.dormir();
+    try {
+      const r = await escucharNota(b, ajustes().ciudad || 'Madrid', setEst);
+      await cambiar((q) => {
+        Object.assign(q.info, r.info);
+        q.notaVoz = { estado: 'hecha', texto: r.texto, entendido: r.entendido };
+        // el guion y los textos, con lo que me has contado
+        q.guion = guionPorDefecto(q.info, q.frases);
+        if (!q.rotulosEditados) q.rotulos = undefined;
+        if (hayVoz(q)) aplicarVoz(q); else ajustarAlGuion(q);
+      });
+      setEst('');
+    } catch (e) { setEst('No he podido escuchar tu nota: ' + (e as Error).message); }
+  }
+  if (import.meta.env.DEV) (window as any).__cuentame = (b: Blob) => escuchar(b);
+  return (
+    <div class="tarjeta nota-voz">
+      <b>🎙 ¿Sin ganas de rellenar? Cuéntamelo</b>
+      <p class="suave">Graba una nota diciendo dónde estás, qué pediste y cuánto costó, qué te pareció el matcha, cómo es el sitio, tu consejo y tu nota. Como hablas tú: relleno los datos y rehago el guion y los textos.</p>
+      <button class={grab ? 'btn rec' : 'btn sec'} disabled={ocupado && !grab} onClick={grabar}>{grab ? '■ Parar y rellenar' : '🎙 Grabar nota'}</button>
+      {est && <p class="estado">{est}</p>}
+      {!est && p.notaVoz?.estado === 'hecha' && <details class="oido">
+        <summary>✅ {p.notaVoz.entendido?.length ? `He rellenado: ${p.notaVoz.entendido.join(', ')}` : 'Te he escuchado, pero no he sacado datos'}. Revísalo en «Textos».</summary>
+        <p class="suave">Lo que oí: «{p.notaVoz.texto}»</p>
+      </details>}
     </div>
   );
 }

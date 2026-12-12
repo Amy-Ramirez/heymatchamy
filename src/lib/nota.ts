@@ -2,10 +2,8 @@
 // y la app rellena sola la cafetería, lo que pediste, los precios, tu opinión, tu consejo y tu nota.
 // Todo se hace en el móvil: la nota no sale de aquí.
 import type { Info } from '../types';
-import { actualizarProyecto, cargarArchivo, cargarProyecto } from './db';
-import { decodificar } from './audio';
+import { a16k, decodificar } from './audio';
 import { transcribir } from './ai';
-import { esperarFin, estaAnalizando } from './trabajo';
 import { bandera } from './serie';
 
 export type Entendido = { info: Partial<Info>; entendido: string[] };
@@ -29,6 +27,8 @@ function cifras(t: string): string {
   s = s.replace(/\b([a-záéíóúñ]+)\b/gi, (w) => (UNIDADES[w.toLowerCase()] !== undefined ? String(UNIDADES[w.toLowerCase()]) : w));
   // «un/una» delante de euros o de otro número: «un euro cincuenta», «un 8 y medio» se queda como está
   s = s.replace(/\b(un|uno|una)\s+(euros?|libras?)\b/gi, '1 $2');
+  // «4.050» (así oye a veces «cuatro cincuenta»)
+  s = s.replace(/\b(\d{1,2})[.,]0(\d{2})\b/g, '$1,$2');
   // «8 y medio» / «8 coma 5» / «4 con 50»
   s = s.replace(/\b(\d{1,2})\s+y\s+medi[oa]\b/gi, '$1,5');
   s = s.replace(/\b(\d{1,2})\s+coma\s+(\d{1,2})\b/gi, '$1,$2');
@@ -63,7 +63,10 @@ const mayus = (s: string) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
 const minus1 = (s: string) => (/^[A-ZÁÉÍÓÚÑ][a-záéíóúñ]/.test(s) ? s.charAt(0).toLowerCase() + s.slice(1) : s);
 const sinArticulo = (s: string) => s.replace(/^(?:un|una|unos|unas|el|la|los|las|otro|otra)\s+/i, '');
 const norm = (x: string) => x.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
-const frases = (t: string) => t.split(/(?<=[.!?])\s+|\s*;\s*/).map((x) => x.trim()).filter(Boolean);
+// frases: por los puntos y también antes de «mi consejo», «el sitio», «le doy»… (al hablar se encadena todo con comas)
+const frases = (t: string) => t
+  .split(/(?<=[.!?])\s+|\s*;\s*|\s*,\s*(?=(?:y\s+)?(?:mi\s+consejo|el\s+consejo|consejo|os\s+recomiendo|te\s+recomiendo|le\s+doy|mi\s+nota|el\s+sitio|la\s+cafeter[ií]a\s+es|el\s+local|el\s+ambiente)\b)/i)
+  .map((x) => x.trim()).filter(Boolean);
 
 const ESPANA = /^(madrid|barcelona|valencia|sevilla|bilbao|malaga|zaragoza|granada|san sebastian|donostia|alicante|valladolid|salamanca|palma|cordoba|murcia|santander|oviedo|gijon|vigo|a coruna|la coruna|pamplona|toledo|segovia|cadiz)$/;
 const esCiudad = (c: string) => !!bandera(c) || ESPANA.test(norm(c));
@@ -236,7 +239,8 @@ export function entenderNota(texto: string, casa = 'Madrid'): Entendido {
   if (!info.sitio) {
     for (const f of fs) {
       if (usadas.has(f) || !(SITIO.test(f) && SITIO_ADJ.test(f))) continue;
-      const m = /(?:es|est[aá]|era|tiene)\s+(.+)$/i.exec(f.slice(f.search(SITIO)));
+      const tras = f.slice(f.search(SITIO)).replace(SITIO, '');
+      const m = /^\s*(?:es|est[aá]|era|tiene|me\s+ha\s+parecido|me\s+pareci[oó])?\s*(.+)$/i.exec(tras);
       if (!m) continue;
       info.sitio = minus1(sinPunto(m[1]));
       usadas.add(f); entendido.push('cómo es el sitio'); break;
@@ -246,41 +250,12 @@ export function entenderNota(texto: string, casa = 'Madrid'): Entendido {
 }
 const escapar = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-// ------------------------------------------------------------------ escuchar la nota guardada
-const enCurso = new Map<string, Promise<(Entendido & { texto: string }) | null>>();
-
-/**
- * Escucha la nota de voz guardada del vídeo (`${pid}/nota`) y rellena sus datos.
- * Espera a que acaben de prepararse los vídeos (en el iPhone no caben los dos «cerebros» a la vez).
- */
-export function procesarNota(pid: string, casa: string, prog?: (m: string) => void): Promise<(Entendido & { texto: string }) | null> {
-  const ya = enCurso.get(pid);
-  if (ya) return ya;
-  const pr = (async () => {
-    const p0 = await cargarProyecto(pid);
-    if (!p0?.notaVoz || p0.notaVoz.estado === 'hecha') return null;
-    if (estaAnalizando(pid)) { prog?.('Tu nota está guardada. La escucho en cuanto termine de preparar los vídeos…'); await esperarFin(pid); }
-    const blob = await cargarArchivo(`${pid}/nota`);
-    if (!blob) return null;
-    try {
-      prog?.('Escuchando tu nota…');
-      const buf = await decodificar(blob);
-      const oc = new OfflineAudioContext(1, Math.ceil(buf.duration * 16000), 16000);
-      const s = oc.createBufferSource(); s.buffer = buf; s.connect(oc.destination); s.start();
-      const mono = (await oc.startRendering()).getChannelData(0);
-      const ws = await transcribir(mono, prog);
-      const texto = arreglarTexto(ws.map((w) => w.w).join(' ').replace(/\s+([,.!?])/g, '$1'));
-      const r = entenderNota(texto, casa);
-      await actualizarProyecto(pid, (q) => {
-        Object.assign(q.info, r.info);
-        q.notaVoz = { estado: 'hecha', texto, entendido: r.entendido };
-      });
-      return { ...r, texto };
-    } catch (e) {
-      await actualizarProyecto(pid, (q) => { q.notaVoz = { estado: 'error', error: (e as Error).message }; });
-      throw e;
-    }
-  })().finally(() => enCurso.delete(pid));
-  enCurso.set(pid, pr);
-  return pr;
+// ------------------------------------------------------------------ escuchar la nota
+/** Escucha la nota de voz y entiende lo que dices (no se guarda: la nota no sale del móvil ni se queda en la app). */
+export async function escucharNota(blob: Blob, casa: string, prog?: (m: string) => void): Promise<Entendido & { texto: string }> {
+  prog?.('Escuchando tu nota…');
+  const buf = await decodificar(blob);
+  const ws = await transcribir(a16k(buf), prog);
+  const texto = arreglarTexto(ws.map((w) => w.w).join(' ').replace(/\s+([,.!?])/g, '$1'));
+  return { ...entenderNota(texto, casa), texto };
 }

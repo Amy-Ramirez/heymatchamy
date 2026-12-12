@@ -103,17 +103,43 @@ export async function clasificar(canvases: (HTMLCanvasElement | OffscreenCanvas)
 
 // ------------------------------------------------------------------ Whisper: subtítulos palabra a palabra
 let asr: any = null;
-export async function cargarWhisper(p?: Progreso) {
-  if (!asr) asr = await pipeline('automatic-speech-recognition', 'onnx-community/whisper-base_timestamped', {
-    // en el iPhone, el codificador ligero (q8): con el completo Safari se queda sin memoria y cierra la app
-    dtype: { encoder_model: esIOS ? 'q8' : 'fp32', decoder_model_merged: 'q4' } as any,
-    progress_callback: cbDescarga('el transcriptor de voz', p),
-  });
+let asrLigero = false;
+const EN_CURSO = 'transcribiendo', LIGERO = 'transcriptorLigero';
+
+/**
+ * ¿Se cerró la app la última vez a mitad de escuchar tu voz? (en el iPhone es por falta de memoria).
+ * Si pasó, desde entonces se usa el transcriptor ligero, que gasta mucha menos memoria.
+ */
+export function revisarCierre(): boolean {
+  if (!localStorage.getItem(EN_CURSO)) return false;
+  localStorage.removeItem(EN_CURSO);
+  if (esIOS) localStorage.setItem(LIGERO, '1');
+  return true;
+}
+export const transcriptorLigero = () => esIOS && !!localStorage.getItem(LIGERO);
+
+export async function cargarWhisper(p?: Progreso, ligero = false) {
+  if (asr && asrLigero !== ligero) { try { await asr.dispose?.(); } catch { /* */ } asr = null; }
+  if (!asr) {
+    asr = await pipeline('automatic-speech-recognition', ligero ? 'onnx-community/whisper-tiny_timestamped' : 'onnx-community/whisper-base_timestamped', {
+      // en el iPhone, el codificador ligero (q8): con el completo Safari se queda sin memoria y cierra la app
+      dtype: { encoder_model: esIOS ? 'q8' : 'fp32', decoder_model_merged: 'q4' } as any,
+      progress_callback: cbDescarga('el transcriptor de voz', p),
+    });
+    asrLigero = ligero;
+  }
   return asr;
 }
 
 export async function transcribir(audio16k: Float32Array, p?: Progreso): Promise<Word[]> {
-  const t = await cargarWhisper(p);
+  revisarCierre();
+  // marca «escuchando»: si el iPhone cierra la app a mitad, la próxima vez se usa el transcriptor ligero
+  localStorage.setItem(EN_CURSO, String(Date.now()));
+  try { return await escuchar(audio16k, p); } finally { localStorage.removeItem(EN_CURSO); }
+}
+
+async function escuchar(audio16k: Float32Array, p?: Progreso): Promise<Word[]> {
+  const t = await cargarWhisper(p, transcriptorLigero());
   p?.('Escuchando tu voz…');
   const r = await t(audio16k, {
     language: 'spanish', task: 'transcribe', return_timestamps: 'word', chunk_length_s: 30, stride_length_s: 5,

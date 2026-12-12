@@ -24,6 +24,21 @@ export async function decodificar(blob: Blob): Promise<AudioBuffer> {
   try { return await ac.decodeAudioData(await blob.arrayBuffer()); } finally { ac.close(); }
 }
 
+/** Audio a 16 kHz mono (lo que necesita el transcriptor), calculado a mano: funciona en cualquier Safari. */
+export function a16k(buf: AudioBuffer): Float32Array {
+  const n = buf.numberOfChannels, sr = buf.sampleRate, r = sr / 16000;
+  const len = Math.floor(buf.duration * 16000);
+  const chs = Array.from({ length: n }, (_, c) => buf.getChannelData(c));
+  const out = new Float32Array(len);
+  for (let i = 0; i < len; i++) {
+    const a = Math.floor(i * r), b = Math.max(a + 1, Math.floor((i + 1) * r));
+    let s = 0;
+    for (const ch of chs) for (let k = a; k < b && k < ch.length; k++) s += ch[k];
+    out[i] = s / ((b - a) * n);
+  }
+  return out;
+}
+
 /** Inicio de la primera palabra para quitar el silencio del principio de la nota de voz. */
 export function inicioVoz(buf: AudioBuffer): number {
   const d = buf.getChannelData(0);

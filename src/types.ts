@@ -140,7 +140,7 @@ export interface TrozoVoz {
 }
 
 /** Una parte regrabada aparte. */
-export interface ParteVoz { offset: number; dur: number; dicho: Word[] }
+export interface ParteVoz { offset: number; dur: number; dicho: Word[]; /** subtítulos del guion a tu ritmo (aún sin escuchar tus palabras exactas) */ aprox?: boolean }
 
 export interface Project {
   id: string;
@@ -152,6 +152,7 @@ export interface Project {
   voz?: { offset: number; dur: number };
   palabras: Word[];      // subtítulos (tiempo del vídeo final)
   dicho?: Word[];        // transcripción bruta de la voz (tiempo de la nota de voz)
+  dichoAprox?: boolean;  // dicho = el guion repartido al ritmo de tu voz (falta escuchar las palabras exactas)
   subsOn: boolean;
   tomasIdx: number;      // qué candidata de tomas falsas se usa
   tomasCands: { clipId: string; start: number; dur: number; score: number }[];
