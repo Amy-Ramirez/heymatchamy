@@ -1,40 +1,50 @@
 // Guion de voz en off y sincronización de la voz con las secciones del vídeo.
 import type { Info, Project, SectionId, Word } from '../types';
 import { ajustes } from './ajustes';
-import { conEuro, precioNum } from './serie';
+import { conMoneda, enLibras, precioNum } from './serie';
+import { guionAprendido } from './aprender';
 
 /** Partes que lees con tu voz, en el orden del vídeo (la intro no: esa es siempre tu audio del Día 1). */
 export const ORDEN_VOZ: SectionId[] = ['lugar', 'carta', 'sorbo', 'ficha', 'comida', 'veredicto', 'ambiente', 'preparacion'];
 
 const conArt = (b: string) => (/^(un|una|el|la|unos|unas)\s/i.test(b) ? b : 'un ' + b);
 const frase = (t: string) => { const x = t.trim(); return x ? x.charAt(0).toUpperCase() + x.slice(1).replace(/([^.!?…])$/, '$1.') : ''; };
-const euros = (p: string) => conEuro(p);
+const ciudadInfo = (i: Info) => (i.ciudad || ajustes().ciudad || 'Madrid').trim();
 
-/** Lo que dices del precio, como lo dirías tú. */
-function sobrePrecio(precio: string) {
-  const n = precioNum(precio), c = ajustes().ciudad;
+/** Lo que dices del precio, como en tu Día 1 («Así de feliz estaba por haber pagado menos de 5 euros…»). */
+function sobrePrecio(i: Info) {
+  const precio = i.precio, n = precioNum(precio), c = ciudadInfo(i);
   if (!precio || isNaN(n)) return '';
-  if (n < 5) return `Y ${euros(precio)}: menos de 5 euros por un matcha en ${c}, así que feliz.`;
-  if (n < 6.5) return `Me costó ${euros(precio)}, que está bien de precio.`;
-  return `Eso sí, ${euros(precio)}, no es barato.`;
+  const pr = conMoneda(precio, c);
+  if (enLibras(c)) {
+    if (n < 4.5) return `Y ${pr}, que para ser ${c} es casi un regalo.`;
+    if (n < 6) return `${pr}, lo normal aquí en ${c}.`;
+    return `Eso sí, ${pr}… mi cartera todavía se está recuperando.`;
+  }
+  if (n < 5) return `Y ${pr}. Así de feliz estaba por haber pagado menos de 5 euros por un matcha en ${c}.`;
+  if (n < 6.5) return `${pr}, que para ${c} no está nada mal.`;
+  return `Eso sí, ${pr}… mi cartera todavía se está recuperando.`;
 }
 
 /**
  * Guion de la voz en off con tu forma de hablar (sacada de tu Día 1):
  * «Hoy hemos venido a…, una cafetería… Yo me pedí… Esa soy yo disfrutando del matcha, que me pareció…»
  */
-export function guionPorDefecto(i: Info, _frases: Partial<Record<SectionId, string>> = {}): Partial<Record<SectionId, string>> {
+export function guionPorDefecto(i: Info, _frases: Partial<Record<SectionId, string>> = {}, aprender = true): Partial<Record<SectionId, string>> {
   const nota = i.nota ? i.nota.replace('/10', ' sobre diez').replace(',', ' coma ') : '';
-  return {
+  const g: Partial<Record<SectionId, string>> = {
     lugar: `Hoy hemos venido a ${i.lugar || 'esta cafetería'}${i.sitio ? `, una cafetería ${minus(i.sitio)}` : ''}.`,
     carta: `Yo me pedí ${conArt(minus(i.bebida || 'matcha latte'))}${i.comida ? ` y para compartir ${minus(i.comida)}` : ''}.`,
     sorbo: `Esa soy yo disfrutando del matcha, que me pareció que estaba ${i.bueno ? minus(i.bueno).replace(/[.!]$/, '') : 'bastante bueno'}.`,
     ficha: i.calidad ? frase(i.calidad) : '',
     comida: '',
-    veredicto: [sobrePrecio(i.precio), nota && `Mi nota: un ${nota}.`].filter(Boolean).join(' '),
+    veredicto: [sobrePrecio(i), nota && `Mi nota: un ${nota}.`].filter(Boolean).join(' '),
     ambiente: i.consejo ? `Mi consejo: ${minus(i.consejo).replace(/[.!]$/, '')}.` : '',
     preparacion: 'Nos vemos en el siguiente.',
   };
+  // si en tus vídeos terminados reescribiste alguna parte, se usa tu versión (con los datos de este vídeo)
+  if (aprender) for (const s of ORDEN_VOZ) { const t = guionAprendido(s, i, ciudadInfo(i)); if (t) g[s] = t; }
+  return g;
 }
 
 /** Ideas de gancho a partir de los datos y de lo que se ve en los vídeos (máx. 7 palabras). */
@@ -167,7 +177,7 @@ export type Red = 'tiktok' | 'instagram';
 /** Hashtags por defecto: tus fijos + ciudad + cafetería. TikTok funciona como buscador; Instagram admite pocos. */
 export function hashtags(i: Info, red: Red): string {
   const a = ajustes();
-  const c = norm(a.ciudad);
+  const c = norm(ciudadInfo(i));
   const fijos = (red === 'tiktok' ? a.hashtagsTikTok : a.hashtagsInsta).split(/\s+/).filter(Boolean);
   const extra = [
     `#matcha${c}`, `#cafeterias${c}`, i.lugar && '#' + norm(i.lugar), red === 'tiktok' && `#planes${c}`,
@@ -185,10 +195,11 @@ export function textoPublicacion(i: Info, red: Red = 'tiktok', dia?: number) {
   const a = ajustes();
   const serie = `${a.serie1} ${a.serie2.toLowerCase()}`;
   const cab = `${dia ? `Día ${dia} · ` : ''}${serie} 🍵`;
-  const donde = `Hoy: ${i.lugar || 'una cafetería nueva'}${i.zona ? `, en ${i.zona}` : ''} (${a.ciudad}).`;
+  const c = ciudadInfo(i);
+  const donde = `Hoy: ${i.lugar || 'una cafetería nueva'}${i.zona ? `, en ${i.zona}` : ''} (${c}).`;
   const pedido = [
-    `Me pedí ${conArt(minus(i.bebida || 'matcha latte'))}${i.precio ? ` (${conEuro(i.precio)})` : ''}`,
-    i.comida && `${i.precioComida ? `y ${minus(i.comida)} (${conEuro(i.precioComida)})` : `y para compartir ${minus(i.comida)}`}`,
+    `Me pedí ${conArt(minus(i.bebida || 'matcha latte'))}${i.precio ? ` (${conMoneda(i.precio, c)})` : ''}`,
+    i.comida && `${i.precioComida ? `y ${minus(i.comida)} (${conMoneda(i.precioComida, c)})` : `y para compartir ${minus(i.comida)}`}`,
   ].filter(Boolean).join(' ') + '.';
   const opinion = [
     i.bueno && frase(`Estaba ${minus(i.bueno).replace(/[.!]$/, '')}`),

@@ -4,6 +4,7 @@
 // y así entre plano y plano no hay negro.
 import type { Project } from '../types';
 import { W, H, dibujarPlano, dibujarCapas, grupos, zonaSegura, recuadrosDe } from './render';
+import { palabrasDe } from './voz';
 import { duracionTotal, enInstante } from './autoedit';
 
 interface Hueco { v: HTMLVideoElement; clip: string | null; idx: number }
@@ -89,7 +90,7 @@ export class Player {
 
   setProject(p: Project) {
     this.p = p;
-    this.gs = grupos(p.palabras);
+    this.gs = grupos(palabrasDe(p));
     this.mezcla = null;
     for (const h of this.pool) h.idx = -1; // los planos pueden haber cambiado
     if (!this.playing) this.seek(Math.min(this.t, duracionTotal(p.segments)));
@@ -131,7 +132,7 @@ export class Player {
     if (this.hayBase) c.drawImage(this.base, 0, 0);
     else { c.fillStyle = '#000'; c.fillRect(0, 0, W / 2, H / 2); }
     c.setTransform(0.5, 0, 0, 0.5, 0, 0);
-    dibujarCapas(c, this.p, this.t, this.gs);
+    dibujarCapas(c, this.p, this.t, this.gs, this.playing ? null : this.marcado);
     if (this.zona) zonaSegura(c);
     const b = this.marcado ? recuadrosDe(c).get(this.marcado) : undefined;
     if (b) {

@@ -2,11 +2,13 @@
 // Cada texto va "pegado" a los planos donde empieza y acaba: si alargas, acortas o mueves
 // esos planos, el texto se mueve con ellos.
 import type { Ancla, Project, Rotulo, Segment, TipoRotulo } from '../types';
+import { prefTextos } from './aprender';
+import { fueraDeCasa } from './serie';
 
 export const NOMBRE_ROTULO: Record<TipoRotulo, string> = {
-  gancho: 'Intro', lugar: 'Nombre y dirección', carta: 'Precios', sitio: 'El sitio', bueno: '¿Está bueno?',
+  gancho: 'Intro', lugar: 'Nombre y dirección', carta: 'Precio de la bebida', carta2: 'Precio de la comida', sitio: 'El sitio', bueno: '¿Está bueno?',
   calidad: 'Calidad', consejo: 'Consejo', comida: 'Comida', color: 'Color', textura: 'Textura',
-  sabor: 'Sabor', veredicto: 'Nota', libre: 'Texto',
+  sabor: 'Sabor', veredicto: 'Nota', libre: 'Texto', ciudad: 'En otra ciudad',
 };
 
 /** Inicio de cada plano en el vídeo final. */
@@ -46,8 +48,9 @@ export function rangoRotulo(segs: Segment[], r: Rotulo): [number, number] {
  * Textos automáticos, como en tu Día 1: la intro, el nombre y la dirección en la fachada, las pegatinas de precio
  * en la carta y, solo si los has escrito, tus comentarios a mano (cada uno en su parte del vídeo, sin pisarse).
  */
-export function rotulosPorDefecto(p: Project): Rotulo[] {
+export function rotulosPorDefecto(p: Project, aprender = true): Rotulo[] {
   const segs = p.segments;
+  if (p.modo === 'editado') return normalizar(segs, pegatinasEditado(p));
   const i = p.info;
   const sec = (id: string) => segs.filter((s) => s.section === id);
   const out: Rotulo[] = [];
@@ -71,15 +74,50 @@ export function rotulosPorDefecto(p: Project): Rotulo[] {
   }
   if (i.precio || (i.comida && i.precioComida)) {
     // si no grabaste la carta, las pegatinas salen cuando bebes
-    if (sec('carta').length) { poner('carta', sec('carta')); usadas.add('carta'); }
-    else if (sec('sorbo').length) { poner('carta', sec('sorbo').slice(0, 1)); usadas.add('sorbo'); }
+    const donde = sec('carta').length ? 'carta' : sec('sorbo').length ? 'sorbo' : '';
+    const ss = donde === 'carta' ? sec('carta') : sec('sorbo').slice(0, 1);
+    if (donde) {
+      if (i.precio) poner('carta', ss);
+      if (i.comida && i.precioComida) poner('carta2', ss);
+      usadas.add(donde);
+    }
   }
   if (i.bueno) en('bueno', ['sorbo', 'ficha', 'veredicto']);
   if (i.calidad) en('calidad', ['ficha', 'sorbo', 'comida']);
   if (i.comida && !i.precioComida) en('comida', ['comida']);
   if (i.nota) en('veredicto', ['veredicto']);
   if (i.consejo) en('consejo', ['preparacion', 'ambiente', 'comida']);
-  return normalizar(segs, out);
+  return normalizar(segs, aprender ? conLoAprendido(out) : out);
+}
+
+/** Lo que has hecho en tus vídeos terminados: dónde sueles poner cada texto, su tamaño y color, y los que sueles quitar. */
+function conLoAprendido(rs: Rotulo[]): Rotulo[] {
+  const pref = prefTextos();
+  return rs.filter((r) => !pref.quitar.has(r.tipo)).map((r) => ({ ...r, ...(pref.estilo[r.tipo] ?? {}) }));
+}
+
+/** Vídeo ya editado por ti: solo las pegatinas de precio, en la carta (o donde bebes, o hacia el principio). */
+function pegatinasEditado(p: Project): Rotulo[] {
+  const i = p.info, segs = p.segments;
+  const out: Rotulo[] = [];
+  // la primera vez que sale la carta (solo ese tramo seguido)
+  const k = segs.findIndex((s) => s.section === 'carta');
+  let ss: Segment[] = [];
+  if (k >= 0) { ss = [segs[k]]; for (let j = k + 1; j < segs.length && segs[j].section === 'carta'; j++) ss.push(segs[j]); }
+  if (!ss.length) ss = segs.filter((s) => s.section === 'sorbo' || s.section === 'ficha').slice(0, 1);
+  const total = segs.reduce((a, s) => a + s.dur, 0);
+  const pon = (tipo: TipoRotulo) => {
+    if (ss.length) out.push({ id: 'auto-' + tipo, tipo, a: { seg: ss[0].id, off: 0, t: 0 }, b: { seg: ss[ss.length - 1].id, off: ss[ss.length - 1].dur, t: 0 } });
+    else out.push({ id: 'auto-' + tipo, tipo, a: anclaEn(segs, total * 0.25), b: anclaEn(segs, total * 0.25 + 2.8, true) });
+  };
+  if (i.precio) pon('carta');
+  if (i.comida && i.precioComida) pon('carta2');
+  // grabando fuera (p. ej. Londres): «🇬🇧 En Londres» sobre tu intro
+  if (fueraDeCasa(p)) {
+    const g = segs.find((s) => s.section === 'gancho') ?? segs[0];
+    if (g) out.push({ id: 'auto-ciudad', tipo: 'ciudad', a: { seg: g.id, off: Math.min(0.6, g.dur / 3), t: 0 }, b: { seg: g.id, off: g.dur, t: 0 } });
+  }
+  return conLoAprendido(out);
 }
 
 /** Guarda en cada ancla su instante actual (por si luego se borra su plano). */

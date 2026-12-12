@@ -80,9 +80,11 @@ export interface Ancla { seg: string; off: number; t: number }
 export type TipoRotulo =
   | 'gancho'    // la intro: «21 días probando / Matchas / Día N» a máquina de escribir
   | 'lugar'     // nombre y dirección, como en el Día 1
-  | 'carta'     // pegatinas con lo que pediste y su precio
+  | 'carta'     // pegatina con tu bebida y su precio
+  | 'carta2'    // pegatina con la comida y su precio (se mueve aparte)
   | 'sitio' | 'bueno' | 'calidad' | 'consejo' // notas a mano con tu opinión
   | 'comida' | 'veredicto' | 'libre'
+  | 'ciudad'    // «🇬🇧 En Londres» cuando grabas fuera de casa (en vídeos ya editados va aparte)
   | 'color' | 'textura' | 'sabor'; // de versiones antiguas
 /** Un texto en pantalla (pista de textos del editor). */
 export interface Rotulo {
@@ -91,6 +93,10 @@ export interface Rotulo {
   pos?: [number, number];
   /** tamaño (1 = normal) */
   escala?: number;
+  /** color del texto (o de la pegatina) */
+  color?: string;
+  /** título de las notas a mano («la calidad», «para comer»…); vacío = sin título */
+  etiqueta?: string;
 }
 
 export interface Word { w: string; a: number; b: number }
@@ -120,7 +126,21 @@ export interface Info {
   calidad?: string;    // ¿se nota que es buen matcha?
   sitio?: string;      // cómo es el local
   consejo?: string;    // tu consejo para quien vaya
+  /** ciudad de este vídeo (si no es la tuya de siempre, sale «En Londres» en la intro) */
+  ciudad?: string;
 }
+
+/** Un trozo de la voz en off: de qué grabación sale y en qué parte del vídeo suena. */
+export interface TrozoVoz {
+  sec: SectionId;
+  src: 'voz' | 'parte' | 'nada'; // grabación entera, grabación solo de esa parte, o sin voz
+  desde: number;  // segundo de la grabación
+  dur: number;    // lo que dura en el vídeo
+  en: number;     // segundo del vídeo donde empieza
+}
+
+/** Una parte regrabada aparte. */
+export interface ParteVoz { offset: number; dur: number; dicho: Word[] }
 
 export interface Project {
   id: string;
@@ -161,6 +181,16 @@ export interface Project {
   textos?: { tiktok?: string; instagram?: string };
   /** portada: de qué vídeo y segundo sale la foto, y su título */
   portada?: { clipId: string; t: number; titulo?: string; enVideo?: boolean };
+  /** 'editado': un vídeo que ya editaste tú (solo se le ponen pegatinas, subtítulos y portada) */
+  modo?: 'serie' | 'editado';
+  /** voz por partes: las que has regrabado y las que has dejado sin voz */
+  partes?: Partial<Record<SectionId, ParteVoz>>;
+  sinVoz?: SectionId[];
+  vozMapa?: TrozoVoz[];
+  /** partes y textos que puso el montaje automático (para aprender lo que quitas) */
+  seccionesMontaje?: SectionId[];
+  /** cuándo lo diste por terminado (la app aprende de él) */
+  terminado?: number;
   editado?: number;      // última vez que cambiaste algo en el editor
   finalCreado?: number;  // cuándo se creó el MP4 final guardado
 }

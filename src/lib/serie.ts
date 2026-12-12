@@ -1,5 +1,6 @@
 // El formato de la serie, copiado de tu vídeo del Día 1 (tiempos en segundos).
 import type { Project } from '../types';
+import { ajustes } from './ajustes';
 
 /** Lo que dura la intro (tu matcha de cerca con «21 días probando / Matchas / Día N»). */
 export const INTRO_DUR = 2.65;
@@ -28,6 +29,38 @@ export function diaDe(p: Project): number {
   if (p.info.dia) return p.info.dia;
   const m = /d[ií]a\s*(\d+)/i.exec(p.info.serie || '');
   return m ? +m[1] : 1;
+}
+
+/** Ciudad del vídeo (la de Ajustes si no dices otra). */
+export function ciudadDe(p: Project): string {
+  return (p.info.ciudad || ajustes().ciudad || 'Madrid').trim();
+}
+const norm = (x: string) => x.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+/** ¿Es otra ciudad, distinta a la tuya de siempre? */
+export function fueraDeCasa(p: Project) { return norm(ciudadDe(p)) !== norm(ajustes().ciudad || 'Madrid'); }
+
+const BANDERAS: [RegExp, string][] = [
+  [/londres|london|manchester|edimburgo|edinburgh|liverpool|oxford|cambridge|brighton|bristol|reino unido|uk|inglaterra/, '🇬🇧'],
+  [/paris|lyon|niza|marsella|burdeos|francia/, '🇫🇷'], [/roma|milan|florencia|venecia|napoles|italia/, '🇮🇹'],
+  [/lisboa|oporto|porto|portugal/, '🇵🇹'], [/berlin|munich|hamburgo|alemania/, '🇩🇪'], [/amsterdam|holanda|paises bajos/, '🇳🇱'],
+  [/copenhague|dinamarca/, '🇩🇰'], [/estocolmo|suecia/, '🇸🇪'], [/viena|austria/, '🇦🇹'], [/bruselas|belgica/, '🇧🇪'],
+  [/dublin|irlanda/, '🇮🇪'], [/zurich|ginebra|suiza/, '🇨🇭'], [/praga|chequia/, '🇨🇿'], [/tokio|kioto|osaka|japon/, '🇯🇵'],
+  [/seul|corea/, '🇰🇷'], [/nueva york|new york|los angeles|miami|chicago|san francisco|estados unidos|eeuu/, '🇺🇸'],
+  [/mexico|cdmx/, '🇲🇽'], [/buenos aires|argentina/, '🇦🇷'], [/bogota|medellin|colombia/, '🇨🇴'], [/santiago de chile|chile/, '🇨🇱'],
+];
+/** Bandera de la ciudad (vacío si es de España o no la conozco). */
+export function bandera(ciudad: string) { const c = norm(ciudad); return BANDERAS.find(([r]) => r.test(c))?.[1] ?? ''; }
+
+/** En libras si el vídeo es en Reino Unido. */
+export function enLibras(ciudad?: string) { return bandera(ciudad || '') === '🇬🇧'; }
+
+/** Precio con su moneda: «3,8» → «3,80 €» (o «£3.80» en Londres). */
+export function conMoneda(precio: string, ciudad?: string) {
+  const t = precio.trim();
+  if (!t) return '';
+  if (!enLibras(ciudad)) return conEuro(t);
+  if (/£|libra/i.test(t)) return t;
+  return /^\d+([.,]\d{1,2})?$/.test(t) ? '£' + (+t.replace(',', '.')).toFixed(2) : t;
 }
 
 /** «3,8» → «3,80 €». */

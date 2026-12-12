@@ -201,3 +201,22 @@ textarea { resize: vertical; }
 .portada-fila .galeria img { width: 48px; height: 85px; }
 .check { display: flex; gap: 8px; align-items: flex-start; font-size: 14px; margin: 8px 0; }
 .check input { margin-top: 3px; }
+
+/* colores de los textos */
+.colores { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0 10px; }
+.color { width: 34px; height: 34px; border-radius: 50%; border: 2px solid var(--borde); cursor: pointer; padding: 0; position: relative; display: grid; place-items: center; font-weight: 700; color: var(--suave); background: var(--tarjeta); }
+.color.on { outline: 3px solid var(--matcha); outline-offset: 2px; }
+.color.otro input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; padding: 0; cursor: pointer; }
+
+/* voz parte por parte */
+.partes-voz { display: flex; flex-direction: column; gap: 6px; margin: 6px 0 12px; }
+.parte-voz { display: flex; align-items: center; gap: 6px; background: var(--tarjeta); border: 1px solid var(--borde); border-radius: 12px; padding: 8px 10px; }
+.parte-voz .crece { flex: 1; min-width: 0; cursor: pointer; }
+.parte-voz small:last-child { color: var(--suave); display: block; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.parte-voz .mini.rec { background: #d33; color: #fff; }
+
+/* lo aprendido */
+.aprendido { margin: 6px 0; padding-left: 20px; font-size: 14px; }
+.ideas { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.ideas .chip { text-align: left; border-radius: 12px; }
+.terminar p { margin: 0 0 6px; }

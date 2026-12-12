@@ -1,6 +1,7 @@
 // Monta el vídeo automáticamente a partir del análisis, siguiendo la fórmula de la cuenta.
 import type { Cat, ClipInfo, FrameInfo, Project, Segment, SectionId, Zoom } from '../types';
 import { INTRO_DUR } from './serie';
+import { prefSecciones } from './aprender';
 
 export const uid = () => Math.random().toString(36).slice(2, 10);
 
@@ -208,8 +209,11 @@ export function montar(p: Project): Segment[] {
   const clips = p.clips.filter((c) => !c.soloGraciosa);
   const orden = new Map(p.clips.map((c, i) => [c.id, i]));
   const segs: Segment[] = [];
+  // las partes que sueles quitar en tus vídeos terminados ya no se montan
+  const saltar = prefSecciones();
 
   for (const pl of PLAN) {
+    if (saltar.has(pl.section) && !pl.obligatorio) continue;
     const cands = clips.flatMap((c) => momentos(c, pl.cats))
       .map((m) => {
         let s = m.score;

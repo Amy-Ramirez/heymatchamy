@@ -40,8 +40,11 @@ export function inicioVoz(buf: AudioBuffer): number {
 
 export async function mezclar(
   p: Project, blobs: Map<string, Blob>, voz: AudioBuffer | null, propia: AudioBuffer | null = null,
+  partes: Map<string, AudioBuffer> = new Map(),
 ): Promise<AudioBuffer> {
   const total = duracionTotal(p.segments);
+  // un vídeo que ya editaste tú suena tal cual: sin intro, sin música ni pitido añadidos
+  const serie = p.modo !== 'editado';
   const off = new OfflineAudioContext(2, Math.ceil(total * SR) + 1, SR);
   // limitador final: puedes subir mucho el sonido de un clip (p. ej. la parte graciosa) sin que se distorsione
   const salida = off.createDynamicsCompressor();
@@ -81,7 +84,7 @@ export async function mezclar(
   const r0 = rangos(p.segments);
   // la intro: tu audio del Día 1 (voz + máquina de escribir); si aún no lo tienes, solo la máquina
   const introFin = r0.gancho ? r0.gancho[1] : 0;
-  if (r0.gancho) {
+  if (serie && r0.gancho) {
     const a = r0.gancho[0];
     const intro = await cargarIntro();
     if (intro) {
@@ -97,22 +100,43 @@ export async function mezclar(
   }
   // la dirección se escribe a máquina (muy flojito, por debajo de tu voz)
   const rl = rotulosDe(p).find((x) => x.tipo === 'lugar');
-  if (rl && p.info.lugar) {
+  if (serie && rl && p.info.lugar) {
     const [a] = rangoRotulo(p.segments, rl);
     const tl = tiemposLugar(p.info.lugar.trim(), (p.info.zona || '').trim());
     [...tl.nombre, ...tl.dir].forEach((x, k) => { if (k % 2 === 0) clic(off, salida, a + x, 0.12); });
   }
 
-  if (voz && p.voz) {
-    const n = off.createBufferSource();
-    n.buffer = voz;
+  // tu voz: limpia de graves, comprimida y un poco más alta que el resto
+  const cadenaVoz = () => {
     const comp = off.createDynamicsCompressor();
     comp.threshold.value = -22; comp.ratio.value = 3; comp.attack.value = 0.005; comp.release.value = 0.12;
     const hp = off.createBiquadFilter();
     hp.type = 'highpass'; hp.frequency.value = 80;
     const g = off.createGain();
     g.gain.value = 1.6;
-    n.connect(hp).connect(comp).connect(g).connect(salida);
+    hp.connect(comp).connect(g).connect(salida);
+    return hp;
+  };
+  if (p.vozMapa?.length) {
+    // a trozos: cada parte del vídeo con su trozo de voz (de la grabación entera o de la parte regrabada)
+    const entrada = cadenaVoz();
+    for (const tr of p.vozMapa) {
+      const b = tr.src === 'voz' ? voz : tr.src === 'parte' ? partes.get(tr.sec) : null;
+      if (!b || tr.dur <= 0.05) continue;
+      const n = off.createBufferSource();
+      n.buffer = b;
+      const g = off.createGain();
+      g.gain.setValueAtTime(0, tr.en);
+      g.gain.linearRampToValueAtTime(1, tr.en + 0.015);
+      g.gain.setValueAtTime(1, tr.en + Math.max(0.02, tr.dur - 0.06));
+      g.gain.linearRampToValueAtTime(0, tr.en + tr.dur);
+      n.connect(g).connect(entrada);
+      n.start(tr.en, tr.desde, tr.dur);
+    }
+  } else if (voz && p.voz) {
+    const n = off.createBufferSource();
+    n.buffer = voz;
+    n.connect(cadenaVoz());
     // tu voz en off empieza justo después de la intro
     const finVoz = r0.tomas ? r0.tomas[0] : total;
     n.start(introFin, p.voz.offset, Math.max(0, finVoz - introFin));
@@ -121,7 +145,7 @@ export async function mezclar(
   const r = rangos(p.segments);
 
   // música de fondo, bajita; baja más mientras hablas y se corta en el pitido de las tomas falsas
-  const m = p.musica ?? MUSICA0;
+  const m = p.musica ?? (serie ? MUSICA0 : { ...MUSICA0, on: false });
   const finMus = r.tomas ? r.tomas[0] : total;
   if (m.on && finMus > 1) {
     const buf = (m.propia && propia) ? propia : await musicaPara(p, finMus);
@@ -129,7 +153,7 @@ export async function mezclar(
     n.buffer = buf;
     n.loop = buf.duration < finMus;
     const g = off.createGain();
-    const hayVoz = !!(voz && p.voz && p.palabras.length);
+    const hayVoz = !!((voz || partes.size) && p.palabras.length);
     const alto = (hayVoz ? 0.2 : 0.3) * m.vol, bajo = 0.09 * m.vol;
     // la música entra después de la intro (la intro suena tal cual, como en el Día 1)
     g.gain.setValueAtTime(0, 0);
@@ -159,7 +183,7 @@ export async function mezclar(
   }
 
   // pitido de las tomas falsas
-  if (r.tomas) {
+  if (serie && r.tomas) {
     const o = off.createOscillator();
     o.frequency.value = 1000;
     const g = off.createGain();

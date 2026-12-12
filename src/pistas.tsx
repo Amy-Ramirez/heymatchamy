@@ -5,6 +5,7 @@ import type { Info, Project, Rotulo, Segment, SectionId, Zoom } from './types';
 import { SECCIONES } from './types';
 import { duracionTotal, uid } from './lib/autoedit';
 import { anclaEn, NOMBRE_ROTULO, rangoRotulo, rotulosDe, tiempoAncla } from './lib/rotulos';
+import { COLORES, ETIQUETA } from './lib/render';
 
 export type Cambiar = (fn: (q: Project) => void, guardar?: boolean) => void;
 
@@ -357,6 +358,7 @@ export function EditarRotulo({ p, r, t, cambiar, cerrar }: { p: Project; r: Rotu
   const antCorte = (x: number) => [...cortes].reverse().find((c) => c < x - 0.05) ?? 0;
   const ponA = (v: number) => mod((x, q) => { x.a = anclaEn(q.segments, Math.max(0, Math.min(v, tiempoAncla(q.segments, x.b) - MIN))); });
   const ponB = (v: number) => mod((x, q) => { x.b = anclaEn(q.segments, Math.min(total, Math.max(v, tiempoAncla(q.segments, x.a) + MIN)), true); });
+  const esNota = (['sitio', 'bueno', 'calidad', 'consejo', 'comida', 'color', 'textura', 'sabor'] as const).includes(r.tipo as any);
   const campo = (k: keyof Info, l: string) => (
     <label class="campo"><span>{l}</span><input value={(p.info as any)[k] ?? ''} onInput={(e) => setInfo(k, (e.target as HTMLInputElement).value)} /></label>
   );
@@ -366,16 +368,33 @@ export function EditarRotulo({ p, r, t, cambiar, cerrar }: { p: Project; r: Rotu
         <b class="crece">T · {NOMBRE_ROTULO[r.tipo]}</b>
         <button class="mini" onClick={cerrar}>✕</button>
       </div>
-      {r.tipo === 'libre' && <label class="campo"><span>Texto</span><input value={r.texto ?? ''} onInput={(e) => mod((x) => { x.texto = (e.target as HTMLInputElement).value; })} /></label>}
+      {r.tipo === 'libre' && <label class="campo"><span>Texto</span><textarea rows={2} value={r.texto === 'Escribe aquí' ? '' : r.texto ?? ''} placeholder="Escribe aquí" ref={(el) => { if (el && r.texto === 'Escribe aquí' && document.activeElement !== el && !el.dataset.visto) { el.dataset.visto = '1'; el.focus(); } }} onInput={(e) => mod((x) => { x.texto = (e.target as HTMLTextAreaElement).value || 'Escribe aquí'; })} /></label>}
       {r.tipo === 'gancho' && <>
         <p class="suave">La intro es siempre igual (tu voz del Día 1). Solo cambia el día; las líneas de la serie, en Ajustes.</p>
         <label class="campo"><span>Día</span><input type="number" min={1} value={p.info.dia ?? 1} onInput={(e) => cambiar((q) => { q.info.dia = Math.max(1, +(e.target as HTMLInputElement).value || 1); })} /></label>
       </>}
       {r.tipo === 'lugar' && <>{campo('lugar', 'Cafetería')}{campo('zona', 'Dirección')}</>}
-      {r.tipo === 'carta' && <>{campo('bebida', 'Bebida')}{campo('precio', 'Precio')}{campo('comida', 'Comida')}{campo('precioComida', 'Precio de la comida')}</>}
+      {r.tipo === 'carta' && <>{campo('bebida', 'Bebida')}{campo('precio', 'Precio')}</>}
+      {r.tipo === 'carta2' && <>{campo('comida', 'Comida')}{campo('precioComida', 'Precio de la comida')}</>}
+      {(r.tipo === 'carta' || r.tipo === 'carta2') && <small class="suave">Cada pegatina se mueve sola: arrástrala en el vídeo. Puedes ponerla encima de la otra.</small>}
       {r.tipo === 'comida' && campo('comida', 'Comida')}
-      {(['sitio', 'bueno', 'calidad', 'consejo', 'color', 'textura', 'sabor'] as const).includes(r.tipo as any) && campo(r.tipo as keyof Info, NOMBRE_ROTULO[r.tipo])}
+      {esNota && <>
+        <label class="campo"><span>Título (lo del rotulador amarillo)</span>
+          <input value={r.etiqueta ?? ETIQUETA[r.tipo] ?? ''} placeholder="Sin título" onInput={(e) => mod((x) => { x.etiqueta = (e.target as HTMLInputElement).value; })} /></label>
+        <div class="chips">{['para comer', 'la comida', 'el sitio', '¿está bueno?', 'la calidad', 'mi consejo', 'ojo', 'el precio'].map((t) => <button class={(r.etiqueta ?? ETIQUETA[r.tipo]) === t ? 'chip on' : 'chip'} onClick={() => mod((x) => { x.etiqueta = t; })}>{t}</button>)}
+          <button class={r.etiqueta === '' ? 'chip on' : 'chip'} onClick={() => mod((x) => { x.etiqueta = ''; })}>Sin título</button></div>
+        {r.tipo === 'comida' ? campo('comida', 'Texto') : campo(r.tipo as keyof Info, 'Texto')}
+      </>}
       {r.tipo === 'veredicto' && campo('nota', 'Nota')}
+
+      {r.tipo === 'ciudad' && <small class="suave">Sale porque este vídeo es en otra ciudad (cámbiala en «Textos»). Arrástrala en el vídeo para moverla.</small>}
+      {r.tipo !== 'gancho' && r.tipo !== 'ciudad' && <>
+        <h4>🎨 {r.tipo === 'carta' || r.tipo === 'carta2' ? 'Color de la pegatina' : 'Color'}</h4>
+        <div class="colores">
+          {COLORES.map((c) => <button class={(r.color ?? '#FFFFFF').toUpperCase() === c ? 'color on' : 'color'} style={{ background: c }} aria-label={c} onClick={() => mod((x) => { x.color = c === '#FFFFFF' ? undefined : c; })} />)}
+          <label class="color otro" title="Otro color"><input type="color" value={r.color ?? '#ffffff'} onInput={(e) => mod((x) => { x.color = (e.target as HTMLInputElement).value; })} />＋</label>
+        </div>
+      </>}
 
       <h4>✋ Posición y tamaño</h4>
       <small class="suave">Arrastra el texto en el vídeo de arriba para ponerlo donde quieras (si no se ve, mueve el cursor a cuando sale).</small>
@@ -383,7 +402,10 @@ export function EditarRotulo({ p, r, t, cambiar, cerrar }: { p: Project; r: Rotu
         <input type="range" min={0.6} max={1.6} step={0.05} value={r.escala ?? 1}
           onInput={(e) => cambiar((q) => { const x = conRotulos(q).find((y) => y.id === r.id); if (x) x.escala = +(e.target as HTMLInputElement).value; }, false)}
           onChange={() => cambiar(() => {}, true)} /></label>
-      {(r.pos || (r.escala ?? 1) !== 1) && <button class="btn sec" onClick={() => mod((x) => { x.pos = undefined; x.escala = undefined; })}>↺ Volver a su sitio y tamaño de siempre</button>}
+      <div class="fila">
+        <button class="btn sec" onClick={() => cambiar((q) => { const l = conRotulos(q); const i = l.findIndex((y) => y.id === r.id); if (i >= 0) l.push(...l.splice(i, 1)); })}>⬆ Poner delante</button>
+        {(r.pos || (r.escala ?? 1) !== 1) && <button class="btn sec" onClick={() => mod((x) => { x.pos = undefined; x.escala = undefined; })}>↺ A su sitio</button>}
+      </div>
 
       <h4>⏱ Sale de {a.toFixed(1)} s a {b.toFixed(1)} s ({(b - a).toFixed(1)} s)</h4>
       <div class="fila"><span class="etq">Empieza</span>
@@ -408,8 +430,13 @@ export function EditarRotulo({ p, r, t, cambiar, cerrar }: { p: Project; r: Rotu
 /** Añade un texto libre en el plano donde está el cursor. */
 export function nuevoTexto(q: Project, t: number): string {
   const lista = conRotulos(q);
-  let a0 = 0, a1 = q.segments[0]?.dur ?? 1;
-  for (const s of q.segments) { if (t < a0 + s.dur) { a1 = a0 + s.dur; break; } a0 += s.dur; }
+  const total = duracionTotal(q.segments);
+  // sale justo donde está el cursor (en el centro del vídeo) y dura hasta el final del plano, mínimo 2,5 s
+  let a1 = total;
+  let x = 0;
+  for (const s of q.segments) { if (t < x + s.dur) { a1 = x + s.dur; break; } x += s.dur; }
+  const a0 = Math.min(Math.max(0, t), Math.max(0, total - 0.5));
+  a1 = Math.min(total, Math.max(a1, a0 + 2.5));
   const id = uid();
   lista.push({ id, tipo: 'libre', texto: 'Escribe aquí', a: anclaEn(q.segments, a0), b: anclaEn(q.segments, a1, true) });
   return id;

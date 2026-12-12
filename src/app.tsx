@@ -1,24 +1,29 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import type { Cat, Info, Project, Segment, SectionId, Word } from './types';
+import type { Cat, Info, Project, Segment, SectionId } from './types';
 import { SECCIONES } from './types';
 import { guardarProyecto, cargarProyecto, listarProyectos, borrarProyecto, guardarArchivo, cargarArchivo, actualizarProyecto, borrarArchivo } from './lib/db';
 import { anadirVideos, arrancar, esperarFin, pantallaEncendida, recuperar, suscribir, type Estado } from './lib/trabajo';
 import { ajustes, guardarAjustes, type Ajustes } from './lib/ajustes';
 import { ESTILOS } from './lib/musica';
-import { montar, candidatasTomas, segTomas, uid, rangos, ajustarSecciones, duracionTotal, mejoresVentanas, PLANTILLA_V } from './lib/autoedit';
-import { guionPorDefecto, alinear, duracionesDesdeVoz, textoPublicacion, ORDEN_VOZ, type Red } from './lib/guion';
-import { conEuro, diaDe, notaNum } from './lib/serie';
+import { montar, candidatasTomas, segTomas, uid, rangos, duracionTotal, mejoresVentanas, PLANTILLA_V } from './lib/autoedit';
+import { guionPorDefecto, textoPublicacion, ORDEN_VOZ, type Red } from './lib/guion';
+import { aplicarVoz, ajustarAlGuion, hayVoz } from './lib/voz';
+import { aprenderDe, dichoAntes, frasesTuyas, olvidar, prefMusica, prefSubs, resumenAprendido } from './lib/aprender';
+import { corregirSubs, prepararEditado, recortarSubs } from './lib/editado';
+import { bandera, ciudadDe, conMoneda, diaDe, notaNum } from './lib/serie';
 import { extraerIntro, hayIntro, quitarIntro, cargarIntro } from './lib/intro';
 import { Player } from './lib/player';
 import { Pistas, EditarPlano, EditarRotulo, nuevoTexto, conRotulos, type Cambiar } from './pistas';
-import { rotulosDe, normalizar } from './lib/rotulos';
+import { rotulosDe, normalizar, rotulosPorDefecto } from './lib/rotulos';
 import { aplicarSugerencia, sugerir } from './lib/sugerencias';
 import { mezclar, decodificar, inicioVoz, MUSICA0 } from './lib/audio';
 import { transcribir } from './lib/ai';
+import { abrir, audioMono } from './lib/media';
 import { exportar } from './lib/export';
 import { W, H, recuadrosDe, CENTRO_ROTULO, dibujarPortada } from './lib/render';
 
-type Pantalla = { k: 'inicio' } | { k: 'nuevo'; id?: string } | { k: 'montando'; id: string } | { k: 'editor'; id: string } | { k: 'ajustes' };
+type Pantalla = { k: 'inicio' } | { k: 'nuevo'; id?: string } | { k: 'montando'; id: string } | { k: 'editor'; id: string } | { k: 'ajustes' }
+  | { k: 'editado' } | { k: 'preparando'; id: string };
 
 const INFO0 = (n: number): Info => ({
   lugar: '', zona: '', bebida: '', precio: '', serie: '21 días probando matchas', gancho: '',
@@ -37,7 +42,10 @@ const OPINION: Record<'bueno' | 'calidad' | 'sitio' | 'consejo', { l: string; ph
 export function App() {
   const [pant, setPant] = useState<Pantalla>({ k: 'inicio' });
   document.body.dataset.pantalla = pant.k; // para actualizar la app solo desde el inicio
-  if (pant.k === 'inicio') return <Inicio abrir={(p) => setPant(p.analizado ? { k: 'editor', id: p.id } : { k: 'nuevo', id: p.id })} nuevo={() => setPant({ k: 'nuevo' })} ajustes={() => setPant({ k: 'ajustes' })} />;
+  if (pant.k === 'inicio') return <Inicio abrir={(p) => setPant(p.analizado ? { k: 'editor', id: p.id } : p.modo === 'editado' ? { k: 'preparando', id: p.id } : { k: 'nuevo', id: p.id })}
+    nuevo={() => setPant({ k: 'nuevo' })} editado={() => setPant({ k: 'editado' })} ajustes={() => setPant({ k: 'ajustes' })} />;
+  if (pant.k === 'editado') return <NuevoEditado volver={() => setPant({ k: 'inicio' })} preparar={(id) => setPant({ k: 'preparando', id })} />;
+  if (pant.k === 'preparando') return <PreparandoEditado id={pant.id} listo={() => setPant({ k: 'editor', id: pant.id })} volver={() => setPant({ k: 'inicio' })} />;
   if (pant.k === 'ajustes') return <PantAjustes volver={() => setPant({ k: 'inicio' })} />;
   if (pant.k === 'nuevo') return <Nuevo id={pant.id} volver={() => setPant({ k: 'inicio' })} montar={(id) => setPant({ k: 'montando', id })} />;
   if (pant.k === 'montando') return <Montando id={pant.id} listo={() => setPant({ k: 'editor', id: pant.id })} volver={() => setPant({ k: 'nuevo', id: pant.id })} />;
@@ -45,7 +53,7 @@ export function App() {
 }
 
 // ====================================================================== INICIO
-function Inicio({ abrir, nuevo, ajustes: irAjustes }: { abrir: (p: Project) => void; nuevo: () => void; ajustes: () => void }) {
+function Inicio({ abrir, nuevo, editado, ajustes: irAjustes }: { abrir: (p: Project) => void; nuevo: () => void; editado: () => void; ajustes: () => void }) {
   const [ps, setPs] = useState<Project[]>([]);
   const [tips, setTips] = useState(false);
   const [intro, setIntro] = useState(true);
@@ -61,12 +69,13 @@ function Inicio({ abrir, nuevo, ajustes: irAjustes }: { abrir: (p: Project) => v
         <span class="enlace">Ir a Ajustes ›</span>
       </div>}
       <button class="btn grande" onClick={nuevo}>＋ Nuevo vídeo</button>
-      <ol class="pasos-inicio"><li>Sube los vídeos de la cafetería</li><li>Toca lo que pediste y qué te pareció</li><li>Graba tu voz leyendo el guion</li><li>Descarga el vídeo y la portada</li></ol>
+      <button class="btn sec" onClick={editado}>📼 Ya tengo el vídeo editado <small class="suave">(solo pegatinas, subtítulos y portada)</small></button>
+      <ol class="pasos-inicio"><li>Sube los vídeos de la cafetería</li><li>Toca lo que pediste y qué te pareció</li><li>Ya sale terminado: si quieres, graba tu voz (entera o por partes)</li><li>Descarga el vídeo y la portada, y dalo por terminado</li></ol>
       <button class="btn sec" onClick={() => setTips(!tips)}>📋 Qué grabar en cada cafetería</button>
       {tips && <ListaPlanos />}
       {ranking.length > 1 && <>
         <button class="btn sec" onClick={() => setRank(!rank)}>🏆 Tu ranking de la serie ({ranking.length})</button>
-        {rank && <ol class="tarjeta ranking">{ranking.map((p) => <li><b>{p.info.nota}</b> {p.info.lugar || 'Sin nombre'} <span class="suave">· Día {diaDe(p)}{p.info.precio ? ' · ' + conEuro(p.info.precio) : ''}</span></li>)}</ol>}
+        {rank && <ol class="tarjeta ranking">{ranking.map((p) => <li><b>{p.info.nota}</b> {p.info.lugar || 'Sin nombre'} <span class="suave">· Día {diaDe(p)}{p.info.precio ? ' · ' + conMoneda(p.info.precio, ciudadDe(p)) : ''}{bandera(ciudadDe(p)) ? ' ' + bandera(ciudadDe(p)) : ''}</span></li>)}</ol>}
       </>}
       <h2>Tus vídeos</h2>
       {!ps.length && <p class="suave">Todavía no hay ninguno. Pulsa «Nuevo vídeo» y sube los clips de tu última cafetería.</p>}
@@ -74,7 +83,7 @@ function Inicio({ abrir, nuevo, ajustes: irAjustes }: { abrir: (p: Project) => v
         {ps.map((p) => {
           const falta = (p.pendientes?.length ?? 0);
           const sub = p.analizado
-            ? `Día ${diaDe(p)} · ${new Date(p.creado).toLocaleDateString('es-ES')}${p.info.nota ? ' · ' + p.info.nota : ''}${p.finalCreado ? ' · ✅ descargado' : ''}`
+            ? `Día ${diaDe(p)} · ${new Date(p.creado).toLocaleDateString('es-ES')}${p.info.nota ? ' · ' + p.info.nota : ''}${p.terminado ? ' · ✅ terminado' : p.finalCreado ? ' · descargado' : ''}${p.modo === 'editado' ? ' · ya editado' : ''}`
             : falta ? `Sin terminar · ${p.clips.length} de ${p.clips.length + falta} vídeos analizados · toca para seguir` : 'Sin terminar · toca para seguir';
           return (
             <div class="item" key={p.id}>
@@ -143,14 +152,48 @@ function PantAjustes({ volver }: { volver: () => void }) {
         <Campo l="Segunda línea (en amarillo)" v={a.serie2} on={(v) => set('serie2', v)} />
       </div>
       <div class="tarjeta">
-        <Campo l="Ciudad (para los textos y hashtags)" v={a.ciudad} on={(v) => set('ciudad', v)} ph="Madrid" />
+        <Campo l="Tu ciudad de siempre" v={a.ciudad} on={(v) => set('ciudad', v)} ph="Madrid" />
+        <small class="suave">Si grabas en otra (p. ej. Londres), elígela en cada vídeo: saldrá «En Londres» con su bandera y los precios en libras.</small>
       </div>
+      <Aprendido />
       <div class="tarjeta">
         <h3>Hashtags que van siempre</h3>
         <Campo l="TikTok" v={a.hashtagsTikTok} on={(v) => set('hashtagsTikTok', v)} />
         <Campo l="Instagram (máximo 5 en total)" v={a.hashtagsInsta} on={(v) => set('hashtagsInsta', v)} />
         <small class="suave">La app añade sola los de la ciudad y la cafetería.</small>
       </div>
+    </div>
+  );
+}
+
+/** Lo que la app ha aprendido de tus vídeos terminados. */
+function Aprendido() {
+  const [r, setR] = useState(resumenAprendido());
+  return (
+    <div class="tarjeta">
+      <h3>🧠 Lo que ha aprendido de tus vídeos</h3>
+      {r.length ? <ul class="aprendido">{r.map((x) => <li>{x}</li>)}</ul>
+        : <p class="suave">Aún nada. Cuando des un vídeo por terminado (en «Descargar»), la app aprende dónde pones los textos, qué quitas, tu música y cómo cambias el guion, y los siguientes salen más a tu gusto.</p>}
+      {r.length > 0 && <button class="btn sec" onClick={() => { if (confirm('¿Olvidar todo lo aprendido?')) { olvidar(); setR([]); } }}>Olvidar lo aprendido</button>}
+    </div>
+  );
+}
+
+/** Ciudades para elegir: la tuya, Londres y las que ya has usado. */
+function Ciudad({ v, on }: { v: string; on: (v: string) => void }) {
+  const casa = ajustes().ciudad || 'Madrid';
+  const [otras, setOtras] = useState<string[]>([]);
+  useEffect(() => { listarProyectos().then((ps) => setOtras([...new Set(ps.map((p) => p.info.ciudad).filter(Boolean) as string[])])); }, []);
+  const ops = [...new Set([casa, 'Londres', ...otras])];
+  const actual = v || casa;
+  return (
+    <div>
+      <span class="etq-campo">Ciudad</span>
+      <div class="chips">
+        {ops.map((c) => <button class={actual === c ? 'chip on' : 'chip'} onClick={() => on(c === casa ? '' : c)}>{bandera(c) ? bandera(c) + ' ' : ''}{c}</button>)}
+        <button class="chip" onClick={() => { const n = prompt('¿En qué ciudad?'); if (n?.trim()) on(n.trim()); }}>Otra…</button>
+      </div>
+      {actual !== casa && <small class="suave">En la intro sale «{bandera(actual)} En {actual}»{bandera(actual) === '🇬🇧' ? ' y los precios van en libras' : ''}.</small>}
     </div>
   );
 }
@@ -178,7 +221,9 @@ function Nuevo({ id, volver, montar: irMontar }: { id?: string; volver: () => vo
         // el día siguiente al último que hiciste (el Día 1 ya está publicado)
         const ps = await listarProyectos();
         const ult = Math.max(1, ...ps.map(diaDe));
-        setInfo((i) => ({ ...i, dia: ult + 1 }));
+        // la ciudad del último vídeo (si estás de viaje, sigue en esa ciudad hasta que la cambies)
+        const ultimo = ps.filter((p) => p.modo !== 'editado').sort((a, b) => b.creado - a.creado)[0];
+        setInfo((i) => ({ ...i, dia: ult + 1, ciudad: ultimo?.info.ciudad ?? '' }));
       }
     })();
   }, [id]);
@@ -253,7 +298,7 @@ function Nuevo({ id, volver, montar: irMontar }: { id?: string; volver: () => vo
   const opinion = (k: keyof typeof OPINION) => {
     const o = OPINION[k];
     const sug = p?.auto?.[k];
-    const ops = [...new Set([sug, ...o.chips].filter(Boolean) as string[])];
+    const ops = [...new Set([...frasesTuyas(k), sug, ...o.chips].filter(Boolean) as string[])];
     return (
       <div class="ficha-campo">
         <Campo l={o.l} v={info[k] ?? ''} on={(v) => set(k, v)} ph={o.ph} auto={auto(k)} />
@@ -293,6 +338,7 @@ function Nuevo({ id, volver, montar: irMontar }: { id?: string; volver: () => vo
       <div class="tarjeta">
         <Campo l="Cafetería" v={info.lugar} on={(v) => set('lugar', v)} ph="Nombre de la cafetería" />
         <Campo l="Dirección (sale debajo del nombre)" v={info.zona} on={(v) => set('zona', v)} ph="Calle y número" />
+        <Ciudad v={info.ciudad ?? ''} on={(v) => set('ciudad', v)} />
       </div>
 
       <h3 class="paso"><i>3</i> Lo que pediste</h3>
@@ -416,7 +462,13 @@ function Montando({ id, listo, volver }: { id: string; listo: () => void; volver
         q.segments = montar(q);
         q.rotulos = undefined; q.rotulosEditados = false;
         q.guion = guionPorDefecto(q.info, q.frases);
-        q.musica ??= { ...MUSICA0, semilla: Math.floor(Math.random() * 1000) };
+        q.seccionesMontaje = [...new Set(q.segments.map((s) => s.section))];
+        // ya terminado aunque no grabes: cada parte dura lo que se tarda en leer su guion (que sale en subtítulos)
+        ajustarAlGuion(q);
+        const pm = prefMusica();
+        q.musica ??= { ...MUSICA0, ...(pm ?? {}), semilla: Math.floor(Math.random() * 1000) };
+        const ps = prefSubs();
+        if (ps !== undefined) q.subsOn = ps;
         q.analizado = true;
       });
       await pantallaEncendida(false);
@@ -433,6 +485,100 @@ function Montando({ id, listo, volver }: { id: string; listo: () => void; volver
         <div class="barra"><div style={{ width: `${Math.round(f * 100)}%` }} /></div>
         <p>{e?.activo ? e.msg : 'Eligiendo los mejores planos…'}</p>
         <p class="suave">Estoy viendo cada clip: dónde está el matcha, la fachada, tu sorbo, la comida… Deja la app abierta y el móvil sin bloquear. Si se cierra, al volver sigue donde lo dejó.</p>
+      </>}
+    </div>
+  );
+}
+
+// ====================================================================== VÍDEO YA EDITADO
+/** Un vídeo que ya editaste tú: no se toca; solo se le ponen las pegatinas de precio, los subtítulos y la portada. */
+function NuevoEditado({ volver, preparar }: { volver: () => void; preparar: (id: string) => void }) {
+  const [f, setF] = useState<File | null>(null);
+  const [info, setInfo] = useState<Info>({ ...INFO0(1), dia: 1 });
+  const [guardando, setGuardando] = useState(false);
+  const set = (k: keyof Info, v: any) => setInfo((i) => ({ ...i, [k]: v }));
+  async function empezar() {
+    if (!f) return;
+    setGuardando(true);
+    const clipId = uid();
+    const q: Project = {
+      id: uid(), creado: Date.now(), info, clips: [], segments: [], guion: {}, palabras: [], subsOn: true,
+      tomasIdx: 0, tomasCands: [], analizado: false, modo: 'editado', plantilla: PLANTILLA_V,
+      pendientes: [{ id: clipId, name: f.name }], musica: { ...MUSICA0, on: false },
+    };
+    // primero se guarda el vídeo en la app (si se cierra a medias, al volver sigue)
+    await guardarArchivo(`${q.id}/${clipId}`, f);
+    await guardarProyecto(q);
+    preparar(q.id);
+  }
+  return (
+    <div class="pant">
+      <button class="volver" onClick={volver}>‹ Volver</button>
+      <h1>Vídeo ya editado</h1>
+      <p class="suave">Para vídeos que ya tienes como te gustan (como tu Día 1). No cambio nada del montaje ni del sonido: solo añado las pegatinas con los precios, los subtítulos con tu voz y te hago la portada.</p>
+      <label class="subir">
+        <input type="file" accept="video/*" onChange={(e) => { const x = (e.target as HTMLInputElement).files?.[0]; if (x) setF(x); (e.target as HTMLInputElement).value = ''; }} />
+        <span>📼 {f ? f.name : 'Elegir tu vídeo terminado'}</span>
+        <small>{f ? `${(f.size / 1e6).toFixed(1)} MB · toca para cambiarlo` : 'Uno solo, tal cual lo publicarías'}</small>
+      </label>
+      <div class="tarjeta">
+        <div class="fila titulo-nuevo">
+          <span class="crece etq-campo">Día de la serie</span>
+          <div class="dia"><button class="mini" onClick={() => set('dia', Math.max(1, (info.dia ?? 1) - 1))}>−</button><b>Día {info.dia ?? 1}</b><button class="mini" onClick={() => set('dia', (info.dia ?? 1) + 1)}>+</button></div>
+        </div>
+        <Campo l="Cafetería (para la portada)" v={info.lugar} on={(v) => set('lugar', v)} ph="Nombre de la cafetería" />
+        <Campo l="Dirección" v={info.zona} on={(v) => set('zona', v)} ph="Calle y número" />
+        <Ciudad v={info.ciudad ?? ''} on={(v) => set('ciudad', v)} />
+      </div>
+      <div class="tarjeta">
+        <div class="fila dos"><Campo l="Bebida" v={info.bebida} on={(v) => set('bebida', v)} ph="Iced matcha latte" /><Campo l="Precio" v={info.precio} on={(v) => set('precio', v)} ph="3,80" /></div>
+        <div class="fila dos"><Campo l="Comida (si pediste)" v={info.comida ?? ''} on={(v) => set('comida', v)} ph="Nada" /><Campo l="Precio" v={info.precioComida ?? ''} on={(v) => set('precioComida', v)} ph="8,00" /></div>
+        <span class="etq-campo">Tu nota (para la portada)</span>
+        <div class="chips">{['6/10', '7/10', '7,5/10', '8/10', '8,5/10', '9/10', '9,5/10', '10/10'].map((x) => <button class={info.nota === x ? 'chip on' : 'chip'} onClick={() => set('nota', info.nota === x ? '' : x)}>{x}</button>)}</div>
+        <small class="suave">Las pegatinas salen solas cuando aparece la carta en tu vídeo. Luego las puedes mover.</small>
+      </div>
+      <button class="btn grande" disabled={!f || guardando} onClick={empezar}>{guardando ? 'Guardando el vídeo…' : '✨ Poner pegatinas y subtítulos'}</button>
+    </div>
+  );
+}
+
+const nombresDe = (q: Project) => [q.info.lugar, q.info.bebida, q.info.comida ?? ''];
+
+function PreparandoEditado({ id, listo, volver }: { id: string; listo: () => void; volver: () => void }) {
+  const [msg, setMsg] = useState('Abriendo tu vídeo…');
+  const [f, setF] = useState(0);
+  const [fallo, setFallo] = useState('');
+  useEffect(() => {
+    let vivo = true;
+    (async () => {
+      await pantallaEncendida(true);
+      try {
+        const p = await cargarProyecto(id);
+        const pend = p?.pendientes?.[0];
+        const blob = pend && await cargarArchivo(`${id}/${pend.id}`);
+        if (!p || !pend || !blob) { setFallo('No encuentro el vídeo guardado. Vuelve a elegirlo.'); return; }
+        const r = await prepararEditado(pend.id, pend.name, blob, (m, x) => { if (!vivo) return; setMsg(m); if (x !== undefined) setF(x); });
+        await actualizarProyecto(id, (q) => {
+          q.clips = [r.clip]; q.segments = r.segments; q.palabras = corregirSubs(r.palabras, nombresDe(q)); q.pendientes = [];
+          q.rotulos = undefined; q.rotulosEditados = false; q.analizado = true; q.plantilla = PLANTILLA_V;
+        });
+        if (vivo) listo();
+      } catch (e) {
+        setFallo('No he podido prepararlo: ' + (e as Error).message);
+      } finally {
+        await pantallaEncendida(false);
+      }
+    })();
+    return () => { vivo = false; };
+  }, [id]);
+  return (
+    <div class="pant centro">
+      <div class="taza">📼</div>
+      <h2>Preparando tu vídeo</h2>
+      {fallo ? <><p>{fallo}</p><button class="btn" onClick={volver}>Volver</button></> : <>
+        <div class="barra"><div style={{ width: `${Math.round(f * 100)}%` }} /></div>
+        <p>{msg}</p>
+        <p class="suave">Busco dónde sale la carta para poner los precios y escucho tu voz para los subtítulos. Deja la app abierta y el móvil sin bloquear.</p>
       </>}
     </div>
   );
@@ -458,13 +604,14 @@ function Editor({ id, salir }: { id: string; salir: () => void }) {
   const pl = useRef<Player | null>(null);
   const voz = useRef<AudioBuffer | null>(null);
   const propia = useRef<AudioBuffer | null>(null);
+  const partes = useRef<Map<string, AudioBuffer>>(new Map());
 
   useEffect(() => {
     (async () => {
       let pr = await cargarProyecto(id);
       if (!pr) return salir();
       // vídeos montados con una versión anterior: se rehacen con el formato de la serie (como el Día 1)
-      if ((pr.plantilla ?? 1) < PLANTILLA_V) {
+      if (pr.modo !== 'editado' && (pr.plantilla ?? 1) < PLANTILLA_V) {
         pr = (await actualizarProyecto(id, (q) => {
           q.info.dia ??= diaDe(q);
           aplicarSugerencia(q, sugerir(q)); // bebida, comida, cómo es el sitio (solo lo que no has escrito tú)
@@ -474,8 +621,20 @@ function Editor({ id, salir }: { id: string; salir: () => void }) {
           aplicarVoz(q);
         })) ?? pr;
       }
+      // la pegatina de la comida ahora va aparte (para poder moverla sola)
+      if (pr.rotulos?.some((r) => r.tipo === 'carta') && !pr.rotulos.some((r) => r.tipo === 'carta2') && pr.info.comida && pr.info.precioComida) {
+        pr = (await actualizarProyecto(id, (q) => {
+          const c = q.rotulos!.find((r) => r.tipo === 'carta')!;
+          q.rotulos!.push({ ...JSON.parse(JSON.stringify(c)), id: 'auto-carta2', tipo: 'carta2', pos: undefined, escala: undefined });
+        })) ?? pr;
+      }
       const m = new Map<string, Blob>();
       for (const c of pr.clips) { const b = await cargarArchivo(`${pr.id}/${c.id}`); if (b) m.set(c.id, b); }
+      for (const sec of Object.keys(pr.partes ?? {})) {
+        const b = await cargarArchivo(`${pr.id}/voz-${sec}`);
+        const buf = b && await decodificar(b).catch(() => null);
+        if (buf) partes.current.set(sec, buf);
+      }
       const vb = await cargarArchivo(`${pr.id}/voz`);
       if (vb && pr.voz) voz.current = await decodificar(vb).catch(() => null);
       const mb = pr.musica?.propia ? await cargarArchivo(`${pr.id}/musica`) : undefined;
@@ -564,7 +723,7 @@ function Editor({ id, salir }: { id: string; salir: () => void }) {
     if (playing) { x.pause(); setPlaying(false); return; }
     if (!x.mezcla) {
       setOcupado('Preparando el sonido…');
-      try { x.setMezcla(await mezclar(p!, blobs, voz.current, propia.current)); } catch (e) { console.warn(e); }
+      try { x.setMezcla(await mezclar(p!, blobs, voz.current, propia.current, partes.current)); } catch (e) { console.warn(e); }
       setOcupado('');
     }
     x.play(); setPlaying(true);
@@ -576,6 +735,7 @@ function Editor({ id, salir }: { id: string; salir: () => void }) {
   const total = duracionTotal(p.segments);
   const segSel = p.segments.find((s) => s.id === sel) ?? null;
   const rotSel = rotulosDe(p).find((r) => r.id === selR) ?? null;
+  const editado = p.modo === 'editado';
 
   return (
     <div class="editor">
@@ -616,23 +776,26 @@ function Editor({ id, salir }: { id: string; salir: () => void }) {
       <Pistas p={p} t={t} playing={playing} sel={sel} selR={selR} cambiar={cambiar}
         onSel={setSel} onSelR={setSelR} seek={(x) => pl.current?.seek(x)} />
       <nav class="tabs">
-        {(['planos', 'voz', 'publicar', 'textos', 'musica'] as Tab[]).map((k) => <button class={tab === k && !segSel && !rotSel ? 'on' : ''} onClick={() => irA(k)}>{{ planos: '🎬 Vídeo', voz: p.voz ? '🎙 Voz ✓' : '🎙 Voz', publicar: p.finalCreado ? '🚀 Listo ✓' : '🚀 Descargar', textos: '✏️ Textos', musica: '🎵 Música' }[k]}</button>)}
+        {(['planos', 'voz', 'publicar', 'textos', 'musica'] as Tab[]).map((k) => <button class={tab === k && !segSel && !rotSel ? 'on' : ''} onClick={() => irA(k)}>{{ planos: '🎬 Vídeo', voz: editado ? '💬 Subtítulos' : hayVoz(p) ? '🎙 Voz ✓' : '🎙 Voz', publicar: p.terminado ? '✅ Terminado' : p.finalCreado ? '🚀 Listo ✓' : '🚀 Descargar', textos: '✏️ Textos', musica: '🎵 Música' }[k]}</button>)}
       </nav>
       <div class="panel">
         {segSel && <EditarPlano p={p} seg={segSel} t={t} cambiar={cambiar} cerrar={() => setSel(null)} blob={blobs.get(segSel.clipId)} verEn={verEn} />}
         {!segSel && rotSel && <EditarRotulo p={p} r={rotSel} t={t} cambiar={cambiar} cerrar={() => setSelR(null)} />}
         {!segSel && !rotSel && tab === 'planos' && (
-          p.voz
-            ? <button class="siguiente" onClick={() => irA('publicar')}>✅ Vídeo montado y con tu voz. <b>Siguiente: descargarlo →</b></button>
-            : <button class="siguiente" onClick={() => irA('voz')}>✅ Tu vídeo ya está montado. Míralo con ▶ y, si te gusta, <b>siguiente: graba tu voz →</b></button>
+          editado
+            ? <button class="siguiente" onClick={() => irA('publicar')}>✅ Tu vídeo tal cual, con las pegatinas y {p.palabras.length ? 'los subtítulos' : 'sin subtítulos (no oí voz)'}. Míralo con ▶ y, si te gusta, <b>siguiente: descargar →</b></button>
+            : hayVoz(p)
+              ? <button class="siguiente" onClick={() => irA('publicar')}>✅ Vídeo montado y con tu voz. <b>Siguiente: descargarlo →</b></button>
+              : <button class="siguiente" onClick={() => irA('voz')}>✅ Ya está terminado: con música y el guion en subtítulos. Míralo con ▶. Si quieres que se oiga tu voz, <b>siguiente: grábala →</b></button>
         )}
-        {!segSel && !rotSel && tab === 'voz' && p.voz && p.palabras.length > 0 && <button class="siguiente" onClick={() => irA('publicar')}>✅ Voz y subtítulos listos. <b>Siguiente: descargar →</b></button>}
+        {!segSel && !rotSel && tab === 'voz' && !editado && hayVoz(p) && p.palabras.length > 0 && <button class="siguiente" onClick={() => irA('publicar')}>✅ Voz y subtítulos listos. <b>Siguiente: descargar →</b></button>}
         {!segSel && !rotSel && <>
         {tab === 'planos' && <PanelPlanos p={p} cambiar={cambiar} recargar={recargar} setOcupado={setOcupado} anadirTexto={() => { let id = ''; cambiar((q) => { id = nuevoTexto(q, t); }); setTimeout(() => setSelR(id)); }} />}
         {tab === 'textos' && <PanelTextos p={p} cambiar={cambiar} anadirTexto={() => { let id = ''; cambiar((q) => { id = nuevoTexto(q, t); }); setTimeout(() => setSelR(id)); }} />}
-        {tab === 'voz' && <PanelVoz p={p} cambiar={cambiar} vozRef={voz} player={pl} setOcupado={setOcupado} />}
+        {tab === 'voz' && (editado ? <PanelSubsEditado p={p} cambiar={cambiar} blobs={blobs} player={pl} />
+          : <PanelVoz p={p} cambiar={cambiar} vozRef={voz} partesRef={partes} player={pl} setOcupado={setOcupado} />)}
         {tab === 'musica' && <PanelMusica p={p} cambiar={cambiar} propia={propia} />}
-        {tab === 'publicar' && <PanelPublicar p={p} blobs={blobs} voz={voz.current} propia={propia.current} cambiar={cambiar} />}
+        {tab === 'publicar' && <PanelPublicar p={p} blobs={blobs} voz={voz.current} propia={propia.current} partes={partes.current} cambiar={cambiar} />}
         </>}
       </div>
     </div>
@@ -684,8 +847,11 @@ function PanelPlanos({ p, cambiar, recargar, setOcupado, anadirTexto }: { p: Pro
       <div class="leyenda">{SECCIONES.filter((s) => r[s.id]).map((s) => <span><i style={{ background: s.color }} />{s.nombre}</span>)}</div>
       {!seg && (
         <div class="acciones">
-          <p class="suave">Toca un clip en la línea de tiempo para alargarlo, acortarlo, quitarlo, cambiar su volumen o su efecto. Desliza la línea para moverte por el vídeo.</p>
+          {p.modo === 'editado'
+            ? <p class="suave">Tu vídeo va tal cual. Los colores de la línea de tiempo son las partes que he reconocido (la carta es donde salen los precios). Desliza la línea para moverte por el vídeo.</p>
+            : <p class="suave">Toca un clip en la línea de tiempo para alargarlo, acortarlo, quitarlo, cambiar su volumen o su efecto. Desliza la línea para moverte por el vídeo.</p>}
           <button class="btn sec" onClick={anadirTexto}>➕ Añadir texto aquí</button>
+          {p.modo !== 'editado' && <>
           <button class="btn sec" onClick={() => cambiar((q) => { q.segments = montar(q); q.rotulos = undefined; q.rotulosEditados = false; aplicarVoz(q); })}>🔀 Rehacer el montaje automático</button>
           {!p.graciosa && <button class="btn sec" disabled={p.tomasCands.length < 2} onClick={() => cambiar((q) => {
             q.tomasIdx = (q.tomasIdx + 1) % q.tomasCands.length;
@@ -700,6 +866,7 @@ function PanelPlanos({ p, cambiar, recargar, setOcupado, anadirTexto }: { p: Pro
             <div class="galeria">{p.clips.map((c) => <img src={c.thumb} class={p.graciosa?.clipId === c.id ? 'on' : ''} onClick={() => graciosaDe(c.id)} />)}</div>
           </div>}
           <label class="btn sec subir-audio">➕ Añadir otro vídeo<input type="file" accept="video/*" onChange={(e) => { const f = (e.target as HTMLInputElement).files?.[0]; if (f) anadir(f); (e.target as HTMLInputElement).value = ''; }} /></label>
+          </>}
         </div>
       )}
       {recorte && <Recortador blob={recorte.blob} inicial={recorte.inicial} cancelar={() => setRecorte(null)} listo={(start, dur) => {
@@ -718,6 +885,7 @@ function PanelPlanos({ p, cambiar, recargar, setOcupado, anadirTexto }: { p: Pro
 // ------------------------------------------------------------------ Textos
 function PanelTextos({ p, cambiar, anadirTexto }: { p: Project; cambiar: Cambiar; anadirTexto: () => void }) {
   const set = (k: keyof Info, v: any) => cambiar((q) => { (q.info as any)[k] = v; });
+  const editado = p.modo === 'editado';
   return (
     <div>
       <p class="suave">Toca un texto en el vídeo para moverlo, o en la pista de textos para elegir cuándo sale. Aquí cambias lo que dicen.</p>
@@ -731,7 +899,8 @@ function PanelTextos({ p, cambiar, anadirTexto }: { p: Project; cambiar: Cambiar
       <div class="fila dos"><Campo l="Bebida" v={p.info.bebida} on={(v) => set('bebida', v)} /><Campo l="Precio" v={p.info.precio} on={(v) => set('precio', v)} /></div>
       <div class="fila dos"><Campo l="Comida" v={p.info.comida ?? ''} on={(v) => set('comida', v)} ph="Nada" /><Campo l="Precio" v={p.info.precioComida ?? ''} on={(v) => set('precioComida', v)} /></div>
       <Campo l="Tu nota" v={p.info.nota} on={(v) => set('nota', v)} ph="8,5/10" />
-      {(['bueno', 'calidad', 'sitio', 'consejo'] as const).map((k) => (
+      <Ciudad v={p.info.ciudad ?? ''} on={(v) => set('ciudad', v)} />
+      {!editado && (['bueno', 'calidad', 'sitio', 'consejo'] as const).map((k) => (
         <div class="ficha-campo">
           <Campo l={OPINION[k].l} v={p.info[k] ?? ''} on={(v) => set(k, v)} ph={OPINION[k].ph} />
           <div class="chips">{OPINION[k].chips.map((c) => <button class={p.info[k] === c ? 'chip on' : 'chip'} onClick={() => set(k, p.info[k] === c ? '' : c)}>{c}</button>)}</div>
@@ -749,15 +918,24 @@ function PanelTextos({ p, cambiar, anadirTexto }: { p: Project; cambiar: Cambiar
 }
 
 // ------------------------------------------------------------------ Voz
-function PanelVoz({ p, cambiar, vozRef, player, setOcupado }: {
+/** Audio a 16 kHz mono (lo que necesita el transcriptor). */
+async function a16k(buf: AudioBuffer) {
+  const oc = new OfflineAudioContext(1, Math.ceil(buf.duration * 16000), 16000);
+  const s = oc.createBufferSource(); s.buffer = buf; s.connect(oc.destination); s.start();
+  return (await oc.startRendering()).getChannelData(0);
+}
+const nombreSec = (s: SectionId) => SECCIONES.find((x) => x.id === s)?.nombre ?? s;
+
+function PanelVoz({ p, cambiar, vozRef, partesRef, player, setOcupado }: {
   p: Project; cambiar: (fn: (q: Project) => void) => void; vozRef: { current: AudioBuffer | null };
-  player: { current: Player | null }; setOcupado: (s: string) => void;
+  partesRef: { current: Map<string, AudioBuffer> }; player: { current: Player | null }; setOcupado: (s: string) => void;
 }) {
-  const [grabando, setGrabando] = useState(false);
+  const [grabando, setGrabando] = useState<SectionId | 'todo' | null>(null);
   const [estado, setEstado] = useState('');
   const rec = useRef<MediaRecorder | null>(null);
   const trozos = useRef<Blob[]>([]);
   const r = rangos(p.segments);
+  const secs = ORDEN_VOZ.filter((s) => r[s]);
 
   async function procesar(blob: Blob) {
     setEstado('Guardando tu voz…');
@@ -766,7 +944,7 @@ function PanelVoz({ p, cambiar, vozRef, player, setOcupado }: {
     vozRef.current = buf;
     const off = inicioVoz(buf);
     // la voz queda guardada YA (aunque luego el móvil cierre la app al crear los subtítulos)
-    cambiar((q) => { q.voz = { offset: off, dur: buf.duration }; q.dicho = undefined; q.palabras = []; });
+    cambiar((q) => { q.voz = { offset: off, dur: buf.duration }; q.dicho = undefined; q.palabras = []; q.vozMapa = undefined; });
     await subtitular(buf);
   }
 
@@ -775,19 +953,37 @@ function PanelVoz({ p, cambiar, vozRef, player, setOcupado }: {
     setEstado('Tu voz está guardada ✅ Ahora creo los subtítulos…');
     // suelta los vídeos y el sonido del reproductor para dejar memoria al transcriptor
     player.current?.dormir();
-    // 16 kHz mono para Whisper
-    const oc = new OfflineAudioContext(1, Math.ceil(buf.duration * 16000), 16000);
-    const s = oc.createBufferSource(); s.buffer = buf; s.connect(oc.destination); s.start();
-    const mono = (await oc.startRendering()).getChannelData(0);
-    const dicho = await transcribir(mono, (m) => setEstado(m));
+    const dicho = await transcribir(await a16k(buf), (m) => setEstado(m));
     setEstado('Sincronizando el vídeo con tu voz…');
     cambiar((q) => { q.dicho = dicho; aplicarVoz(q); });
     setEstado('¡Listo! Dale al ▶ para verlo con tu voz y subtítulos.');
   }
 
-  if (import.meta.env.DEV) (window as any).__procesarVoz = (b: Blob) => procesar(b);
+  /** Una sola parte, grabada otra vez: sustituye a esa parte de la grabación entera. */
+  async function procesarParte(sec: SectionId, blob: Blob) {
+    setEstado(`Guardando «${nombreSec(sec)}»…`);
+    await guardarArchivo(`${p.id}/voz-${sec}`, blob);
+    const buf = await decodificar(blob);
+    partesRef.current.set(sec, buf);
+    const off = inicioVoz(buf);
+    cambiar((q) => {
+      q.partes = { ...q.partes, [sec]: { offset: off, dur: buf.duration, dicho: [] } };
+      q.sinVoz = (q.sinVoz ?? []).filter((x) => x !== sec);
+      aplicarVoz(q);
+    });
+    setEstado('Guardada ✅ Ahora pongo sus subtítulos…');
+    player.current?.dormir();
+    const dicho = await transcribir(await a16k(buf), (m) => setEstado(m));
+    cambiar((q) => { const pa = q.partes?.[sec]; if (pa) pa.dicho = dicho; aplicarVoz(q); });
+    setEstado(`¡Listo! «${nombreSec(sec)}» ya tiene tu voz nueva.`);
+  }
 
-  async function grabar() {
+  if (import.meta.env.DEV) {
+    (window as any).__procesarVoz = (b: Blob) => procesar(b);
+    (window as any).__procesarParte = (sec: SectionId, b: Blob) => procesarParte(sec, b);
+  }
+
+  async function grabar(que: SectionId | 'todo') {
     if (grabando) { rec.current?.stop(); return; }
     const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: true } });
     const tipo = MediaRecorder.isTypeSupported('audio/mp4') ? 'audio/mp4' : 'audio/webm';
@@ -796,31 +992,91 @@ function PanelVoz({ p, cambiar, vozRef, player, setOcupado }: {
     m.ondataavailable = (e) => trozos.current.push(e.data);
     m.onstop = () => {
       stream.getTracks().forEach((t) => t.stop());
-      setGrabando(false);
+      setGrabando(null);
       player.current?.pause();
-      procesar(new Blob(trozos.current, { type: tipo })).catch((e) => setEstado('Error: ' + e.message));
+      const b = new Blob(trozos.current, { type: tipo });
+      (que === 'todo' ? procesar(b) : procesarParte(que, b)).catch((e) => setEstado('Error: ' + e.message));
     };
     rec.current = m;
     m.start();
-    setGrabando(true);
+    setGrabando(que);
     // el vídeo suena en silencio mientras grabas, para que veas por dónde vas
-    if (player.current) { player.current.silenciar = true; player.current.seek(0); player.current.play(); player.current.silenciar = false; }
+    const desde = que === 'todo' ? 0 : r[que]?.[0] ?? 0;
+    if (player.current) { player.current.silenciar = true; player.current.seek(desde); player.current.play(); player.current.silenciar = false; }
   }
+
+  const quitarParte = (sec: SectionId) => {
+    partesRef.current.delete(sec);
+    borrarArchivo(`${p.id}/voz-${sec}`).catch(() => {});
+    cambiar((q) => { if (q.partes) delete q.partes[sec]; q.sinVoz = (q.sinVoz ?? []).filter((x) => x !== sec); aplicarVoz(q); });
+  };
 
   return (
     <div>
-      <button class={grabando ? 'btn grande rec' : 'btn grande'} onClick={grabar}>{grabando ? '■ Parar y guardar' : '🎙 Grabar voz'}</button>
+      <button class={grabando === 'todo' ? 'btn grande rec' : 'btn grande'} disabled={!!grabando && grabando !== 'todo'} onClick={() => grabar('todo')}>
+        {grabando === 'todo' ? '■ Parar y guardar' : p.voz ? '🎙 Grabar todo otra vez' : '🎙 Grabar voz'}</button>
       <label class="btn sec subir-audio">📁 Subir nota de voz<input type="file" accept="audio/*,video/*" onChange={(e) => { const f = (e.target as HTMLInputElement).files?.[0]; if (f) procesar(f).catch((er) => setEstado('Error: ' + er.message)); (e.target as HTMLInputElement).value = ''; }} /></label>
       {estado && <p class="estado">{estado}</p>}
       {p.voz && !estado && <p class="estado">✅ Tienes una voz guardada ({Math.round(p.voz.dur)} s){p.palabras.length ? ' con subtítulos.' : '.'}</p>}
+      {!hayVoz(p) && <p class="suave">Sin grabar, el vídeo ya sale terminado con el guion en subtítulos. Si grabas, se oye tu voz y los subtítulos salen de lo que digas.</p>}
       {p.voz && !p.dicho && (!estado || estado.startsWith('Error')) && <button class="btn sec" onClick={async () => {
         const buf = vozRef.current;
         if (!buf) { setEstado('No encuentro la voz guardada: grábala otra vez.'); return; }
         subtitular(buf).catch((er) => setEstado('Error: ' + er.message));
       }}>🔤 Crear los subtítulos con mi voz</button>}
       <p class="suave">Empieza directamente por «Hoy hemos venido a…»: el «21 días probando matchas» ya lo pone la app con tu audio del Día 1. Lee con tu tono normal; no hace falta clavarlo, el vídeo se ajusta a tu voz y lo que improvises sale en los subtítulos.</p>
-      <GuionSeguido p={p} cambiar={cambiar} secciones={ORDEN_VOZ.filter((s) => r[s])} />
-      {p.voz && <button class="btn peligro" onClick={() => { vozRef.current = null; cambiar((q) => { q.voz = undefined; q.palabras = []; q.dicho = undefined; }); setOcupado(''); }}>Quitar la voz</button>}
+      <GuionSeguido p={p} cambiar={cambiar} secciones={secs} />
+
+      <h4>🎙 Parte por parte</h4>
+      <p class="suave">¿Una parte no te gusta? Regrábala sola o quítale la voz: el resto se queda igual y el vídeo y los subtítulos se ajustan solos. También puedes grabar todo así, parte a parte.</p>
+      <div class="partes-voz">
+        {secs.map((sec) => {
+          const sin = p.sinVoz?.includes(sec), nueva = !!p.partes?.[sec];
+          const st = sin ? '🔇 sin voz' : nueva ? (p.voz ? '🎙 regrabada' : '🎙 grabada') : p.voz ? 'de tu grabación' : 'sin grabar (sale el guion en subtítulos)';
+          return (
+            <div class="parte-voz">
+              <div class="crece" onClick={() => player.current?.seek((r[sec]?.[0] ?? 0) + 0.01)}>
+                <b>{nombreSec(sec)}</b> <small class="suave">· {st}</small><br /><small>{p.guion[sec] || '—'}</small>
+              </div>
+              <button class={grabando === sec ? 'mini rec' : 'mini'} disabled={!!grabando && grabando !== sec} title="Grabar esta parte" onClick={() => grabar(sec)}>{grabando === sec ? '■' : '🎙'}</button>
+              {(p.voz || nueva) && !sin && <button class="mini" title="Quitar la voz de esta parte" onClick={() => cambiar((q) => { q.sinVoz = [...(q.sinVoz ?? []), sec]; aplicarVoz(q); })}>🔇</button>}
+              {(nueva || sin) && <button class="mini" title="Volver a la grabación entera" onClick={() => quitarParte(sec)}>↺</button>}
+            </div>
+          );
+        })}
+      </div>
+      {hayVoz(p) && <button class="btn peligro" onClick={() => {
+        vozRef.current = null; partesRef.current.clear();
+        for (const sec of Object.keys(p.partes ?? {})) borrarArchivo(`${p.id}/voz-${sec}`).catch(() => {});
+        cambiar((q) => { q.voz = undefined; q.palabras = []; q.dicho = undefined; q.partes = undefined; q.sinVoz = undefined; q.vozMapa = undefined; });
+        setOcupado('');
+      }}>Quitar toda la voz</button>}
+    </div>
+  );
+}
+
+/** Subtítulos de un vídeo ya editado: salen de su propio audio. */
+function PanelSubsEditado({ p, cambiar, blobs, player }: { p: Project; cambiar: Cambiar; blobs: Map<string, Blob>; player: { current: Player | null } }) {
+  const [estado, setEstado] = useState('');
+  async function rehacer() {
+    const b = blobs.get(p.clips[0]?.id ?? '');
+    if (!b) { setEstado('No encuentro el vídeo.'); return; }
+    setEstado('Escuchando tu vídeo…');
+    player.current?.dormir();
+    const a = await abrir(b);
+    try {
+      const ws = await transcribir(await audioMono(a, 0, a.dur, 16000), setEstado);
+      cambiar((q) => { q.palabras = corregirSubs(recortarSubs(ws, q.segments), nombresDe(q)); });
+      setEstado('¡Listo!');
+    } catch (e) { setEstado('Error: ' + (e as Error).message); } finally { a.input.dispose?.(); }
+  }
+  return (
+    <div>
+      <p class="suave">Los subtítulos salen de tu voz del propio vídeo (sin tocar tu intro ni la parte final). Toca una palabra para corregirla.</p>
+      <div class="chips"><button class={p.subsOn ? 'chip on' : 'chip'} onClick={() => cambiar((q) => { q.subsOn = !q.subsOn; })}>Subtítulos {p.subsOn ? 'sí' : 'no'}</button></div>
+      <button class="btn sec" onClick={() => rehacer()}>↺ Volver a crear los subtítulos</button>
+      {estado && <p class="estado">{estado}</p>}
+      {p.palabras.length > 0 && <div class="subs">{p.palabras.map((w, i) => <span onClick={() => { const n = prompt('Corregir palabra', w.w); if (n !== null) cambiar((q) => { if (n.trim()) q.palabras[i].w = n.trim(); else q.palabras.splice(i, 1); }); }}>{w.w} </span>)}</div>}
     </div>
   );
 }
@@ -835,6 +1091,7 @@ function GuionSeguido({ p, cambiar, secciones }: { p: Project; cambiar: (fn: (q:
   const [txt, setTxt] = useState(() => unir(p));
   const [version, setVersion] = useState(0);
   useEffect(() => { setTxt(unir(p)); }, [version]);
+  const ideas = secciones.flatMap((s) => dichoAntes(s, p.info, ciudadDe(p)).filter((d) => d.txt !== (p.guion[s] ?? '').trim()).map((d) => ({ s, ...d })));
   function editar(v: string) {
     setTxt(v);
     const pars = v.split(/\n\s*\n/).map((x) => x.trim()).filter(Boolean);
@@ -854,22 +1111,13 @@ function GuionSeguido({ p, cambiar, secciones }: { p: Project; cambiar: (fn: (q:
       <textarea class="guion-seguido" rows={9} value={txt} onInput={(e) => editar((e.target as HTMLTextAreaElement).value)} />
       <small class="suave">Cada párrafo es una parte del vídeo (gancho, sitio, local, preparación…). Cambia lo que quieras; deja una línea en blanco entre partes.</small>
       <button class="btn sec" onClick={() => { cambiar((q) => { q.guion = guionPorDefecto(q.info, q.frases); }); setTimeout(() => setVersion((x) => x + 1)); }}>↺ Volver al guion automático</button>
+      {ideas.length > 0 && <div class="tarjeta">
+        <h4>💡 Lo que dijiste en otros vídeos</h4>
+        <small class="suave">Toca una frase para usarla en esa parte (con los datos de este vídeo).</small>
+        <div class="ideas">{ideas.map((x) => <button class="chip" onClick={() => { cambiar((q) => { q.guion[x.s] = x.txt; }); setTimeout(() => setVersion((v) => v + 1)); }}><b>{nombreSec(x.s)}</b> · «{x.txt}» <small>(Día {x.dia})</small></button>)}</div>
+      </div>}
     </div>
   );
-}
-
-/** Ajusta secciones y subtítulos a la voz ya transcrita. */
-export function aplicarVoz(q: Project) {
-  if (!q.dicho || !q.voz) return;
-  // tu voz en off empieza al acabar la intro (la intro ya lleva tu audio del Día 1)
-  const base = rangos(q.segments).gancho?.[1] ?? 0;
-  const off = q.voz.offset;
-  const dicho = q.dicho.map((w) => ({ ...w, a: w.a - off + base, b: w.b - off + base })).filter((w) => w.b > base);
-  const { inicios, subs } = alinear(q, dicho);
-  const fin = dicho.length ? dicho[dicho.length - 1].b : base + q.voz.dur - off;
-  ajustarSecciones(q, duracionesDesdeVoz(q, inicios, fin, base));
-  q.palabras = subs as Word[];
-  if (!q.rotulosEditados) q.rotulos = undefined; // los textos automáticos se recolocan con la voz
 }
 
 // ------------------------------------------------------------------ Música
@@ -915,7 +1163,7 @@ function copiarYa(t: string) {
   navigator.clipboard?.writeText(t).catch(() => {});
 }
 
-function PanelPublicar({ p, blobs, voz, propia, cambiar }: { p: Project; blobs: Map<string, Blob>; voz: AudioBuffer | null; propia: AudioBuffer | null; cambiar: (fn: (q: Project) => void) => void }) {
+function PanelPublicar({ p, blobs, voz, propia, partes, cambiar }: { p: Project; blobs: Map<string, Blob>; voz: AudioBuffer | null; propia: AudioBuffer | null; partes: Map<string, AudioBuffer>; cambiar: (fn: (q: Project) => void) => void }) {
   const [f, setF] = useState(-1);
   const [msg, setMsg] = useState('');
   const [video, setVideo] = useState<Blob | null>(null);
@@ -926,6 +1174,16 @@ function PanelPublicar({ p, blobs, voz, propia, cambiar }: { p: Project; blobs: 
   const url = useMemo(() => (video ? URL.createObjectURL(video) : ''), [video]);
   const nombre = `heymatchamy-${(p.info.lugar || 'video').toLowerCase().replace(/\s+/g, '-')}.mp4`;
   const viejo = !!video && (p.editado ?? 0) > (p.finalCreado ?? 0);
+  const editado = p.modo === 'editado';
+  const [aprendido, setAprendido] = useState<string[] | null>(null);
+  /** Lo das por bueno: la app aprende de cómo lo has dejado. */
+  function terminar() {
+    if (!editado) {
+      const base: Project = { ...JSON.parse(JSON.stringify(p)), rotulos: undefined };
+      setAprendido(aprenderDe(p, rotulosPorDefecto(base, false), guionPorDefecto(p.info, p.frases, false)));
+    } else setAprendido([]);
+    cambiar((q) => { q.terminado = Date.now() + 1000; });
+  }
 
   useEffect(() => { cargarArchivo(`${p.id}/final`).then((b) => b && setVideo(b)); }, [p.id]);
   useEffect(() => { setBorrador(texto(red)); }, [red]);
@@ -934,7 +1192,7 @@ function PanelPublicar({ p, blobs, voz, propia, cambiar }: { p: Project; blobs: 
     setF(0); setMsg('Preparando el sonido…');
     await pantallaEncendida(true);
     try {
-      const mez = await mezclar(p, blobs, voz, propia);
+      const mez = await mezclar(p, blobs, voz, propia, partes);
       const b = await exportar(p, blobs, mez, (x, m) => { setF(x); setMsg(m); });
       setVideo(b);
       await guardarArchivo(`${p.id}/final`, b);
@@ -959,8 +1217,8 @@ function PanelPublicar({ p, blobs, voz, propia, cambiar }: { p: Project; blobs: 
   return (
     <div>
       {!video && f < 0 && <>
-        <p class="suave">Crea el MP4 final: 1080×1920, sin marcas de agua, con tu intro, tu voz, subtítulos y música. Listo para TikTok e Instagram.</p>
-        {!p.voz && <p class="aviso">Todavía no has grabado la voz. Puedes crearlo igual (sin voz ni subtítulos).</p>}
+        <p class="suave">{editado ? 'Crea el MP4 final: tu vídeo tal cual, con las pegatinas y los subtítulos. 1080×1920, sin marcas de agua.' : 'Crea el MP4 final: 1080×1920, sin marcas de agua, con tu intro, tu voz, subtítulos y música. Listo para TikTok e Instagram.'}</p>
+        {!editado && !hayVoz(p) && <p class="suave">Sin voz grabada: sale con música y el guion en subtítulos.</p>}
         <button class="btn grande" onClick={crear}>🎬 Crear vídeo final</button>
         {msg && <p class="aviso">{msg}</p>}
       </>}
@@ -977,6 +1235,14 @@ function PanelPublicar({ p, blobs, voz, propia, cambiar }: { p: Project; blobs: 
         <button class="btn sec" onClick={crear}>↺ Volver a crear</button>
       </>}
       <Portada p={p} blobs={blobs} cambiar={cambiar} />
+      <div class="tarjeta terminar">
+        {p.terminado && (p.editado ?? 0) <= p.terminado
+          ? <p>✅ Vídeo terminado.{aprendido?.length ? ` He aprendido ${aprendido.join(', ')}.` : editado ? '' : ' Lo que hiciste en él ya se usa en los siguientes.'}</p>
+          : <>
+            <p class="suave">{editado ? 'Márcalo como terminado cuando lo publiques.' : 'Cuando esté como te gusta, dalo por terminado: la app aprende de cómo lo has dejado (dónde pones los textos, lo que quitas, tu música, cómo cambias el guion y lo que dices) para que el siguiente salga más a tu gusto.'}</p>
+            <button class="btn" onClick={terminar}>{p.terminado ? '✅ Volver a darlo por terminado (con tus cambios)' : '✅ Dar el vídeo por terminado'}</button>
+          </>}
+      </div>
       <h4>Texto de la publicación</h4>
       <div class="chips">{(['tiktok', 'instagram'] as Red[]).map((r) => <button class={red === r ? 'chip on' : 'chip'} onClick={() => setRed(r)}>{r === 'tiktok' ? 'TikTok' : 'Instagram'}</button>)}</div>
       <textarea rows={9} value={borrador} onInput={(e) => setBorrador((e.target as HTMLTextAreaElement).value)}

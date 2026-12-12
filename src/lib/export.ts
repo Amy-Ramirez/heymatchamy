@@ -4,6 +4,7 @@ import { registerAacEncoder } from '@mediabunny/aac-encoder';
 import type { Project } from '../types';
 import { abrir, type Abierto } from './media';
 import { W, H, dibujarPlano, dibujarCapas, grupos, dibujarPortada } from './render';
+import { palabrasDe } from './voz';
 import { duracionTotal } from './autoedit';
 
 export const FPS = 30;
@@ -26,7 +27,7 @@ export async function exportar(
 
   const total = duracionTotal(p.segments);
   const nTotal = Math.round(total * FPS);
-  const gs = grupos(p.palabras);
+  const gs = grupos(palabrasDe(p));
   const abiertos = new Map<string, Abierto>();
   // cada vídeo se cierra en cuanto deja de hacer falta (con 26 clips abiertos el iPhone se queda sin memoria)
   const ultimo = new Map<string, number>();

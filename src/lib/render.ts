@@ -3,7 +3,7 @@ import type { Project, Rotulo, Segment, Word } from '../types';
 import { rangos } from './autoedit';
 import { rangoRotulo, rotulosDe } from './rotulos';
 import { ajustes } from './ajustes';
-import { INTRO, conEuro, diaDe, tiemposLugar } from './serie';
+import { INTRO, bandera, ciudadDe, conMoneda, diaDe, fueraDeCasa, tiemposLugar } from './serie';
 
 export const W = 1080, H = 1920;
 export const ZS = { x0: 120, x1: 900, y0: 250, y1: 1250 }; // zona segura TikTok + Reels
@@ -108,6 +108,17 @@ const atras = (k: number) => { const c = 1.9; return 1 + (c + 1) * Math.pow(k - 
 /** aleatorio fijo (siempre igual para el mismo número): los papelitos no «bailan» entre fotogramas */
 const azar = (n: number) => { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
 
+/** ¿Es un color claro? (para elegir el contorno o el texto de encima) */
+function claro(color: string) {
+  const m = /^#?([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i.exec(color.trim());
+  if (!m) return true;
+  const [r, g, b] = [m[1], m[2], m[3]].map((x) => parseInt(x, 16) / 255);
+  return 0.299 * r + 0.587 * g + 0.114 * b > 0.55;
+}
+const contornoPara = (color: string) => (claro(color) ? 'rgba(20,20,16,.75)' : 'rgba(255,255,255,.9)');
+/** Colores para elegir en los textos. */
+export const COLORES = ['#FFFFFF', '#F4EE86', '#A8E063', '#F7A8C4', '#FF8A5C', '#7FB3FF', '#26461C', '#1E1E1C'];
+
 /** Inclina el texto (cursiva) alrededor de su línea base. */
 function inclinado(ctx: Ctx, y: number, k: number, dibujar: () => void) {
   ctx.save(); ctx.transform(1, 0, -k, 1, k * y, 0); dibujar(); ctx.restore();
@@ -204,10 +215,38 @@ function introSerie(ctx: Ctx, p: Project, t: number, ini: number) {
     ctx.restore();
   }
   ctx.restore();
+  // grabando fuera (p. ej. «🇬🇧 En Londres»): una etiqueta encima de la intro
+  if (fueraDeCasa(p)) etiquetaCiudad(ctx, p, loc - INTRO.dia - 0.15, XC, 735);
+}
+
+/** Etiqueta con la bandera y la ciudad, como una pegatina. */
+function etiquetaCiudad(ctx: Ctx, p: Project, loc: number, cx: number, cy: number) {
+  if (loc < 0) return;
+  const e = c01(loc / 0.3);
+  const c = ciudadDe(p), b = bandera(c);
+  const txt = `En ${c}`;
+  ctx.save();
+  ctx.translate(cx, cy); ctx.rotate(-0.06); const sc = 0.3 + 0.7 * atras(e); ctx.scale(sc, sc);
+  ctx.globalAlpha = c01(e * 3);
+  ctx.font = `bold 64px ${F_SERIE}`;
+  const wt = ctx.measureText(txt).width;
+  ctx.font = `60px ${FUENTE}`;
+  const wb = b ? ctx.measureText(b).width + 18 : 0;
+  const w = wt + wb + 70;
+  ctx.shadowColor = 'rgba(0,0,0,.35)'; ctx.shadowBlur = 18; ctx.shadowOffsetY = 6;
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.roundRect(-w / 2, -56, w, 112, 56); ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+  let x = -w / 2 + 35;
+  if (b) { ctx.fillText(b, x, 4); x += wb; }
+  ctx.font = `bold 64px ${F_SERIE}`; ctx.fillStyle = '#26261F'; ctx.fillText(txt, x, 4);
+  apuntar(ctx, -w / 2, -56, w / 2, 56);
+  ctx.restore();
 }
 
 /** El nombre del sitio y su dirección, a máquina con cursor (Didot fina en cursiva, como en el Día 1). */
-function tarjetaLugar(ctx: Ctx, p: Project, t: number, ini: number) {
+function tarjetaLugar(ctx: Ctx, p: Project, t: number, ini: number, color = '#fff') {
   const nombre = (p.info.lugar || '').trim().toUpperCase();
   const dir = (p.info.zona || '').trim();
   if (!nombre) return;
@@ -215,8 +254,8 @@ function tarjetaLugar(ctx: Ctx, p: Project, t: number, ini: number) {
   const tl = tiemposLugar(nombre, dir);
   ctx.save();
   ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
-  ctx.shadowColor = 'rgba(0,0,0,.8)'; ctx.shadowBlur = 18; ctx.shadowOffsetY = 3;
-  ctx.fillStyle = '#fff';
+  ctx.shadowColor = claro(color) ? 'rgba(0,0,0,.8)' : 'rgba(255,255,255,.7)'; ctx.shadowBlur = 18; ctx.shadowOffsetY = 3;
+  ctx.fillStyle = color;
   const cursor = (x: number, y: number, px: number) => {
     if (Math.floor(loc * 4) % 2) return;
     ctx.fillRect(x + 6, y - px * 0.42, 3, px * 0.84);
@@ -232,7 +271,7 @@ function tarjetaLugar(ctx: Ctx, p: Project, t: number, ini: number) {
     const x0 = XC - ancho / 2 + (conPin ? 30 : 0);
     apuntar(ctx, x0 - (conPin ? 80 : 20), y - tam * 0.6, x0 + ancho + 20, y + tam * 0.6);
     // contorno fino oscuro: se lee aunque el cartel o la pared sean blancos
-    ctx.save(); ctx.shadowColor = 'transparent'; ctx.lineJoin = 'round'; ctx.lineWidth = 5; ctx.strokeStyle = 'rgba(0,0,0,.45)';
+    ctx.save(); ctx.shadowColor = 'transparent'; ctx.lineJoin = 'round'; ctx.lineWidth = 5; ctx.strokeStyle = claro(color) ? 'rgba(0,0,0,.45)' : 'rgba(255,255,255,.6)';
     ctx.strokeText(vis, x0, y); ctx.restore();
     ctx.fillText(vis, x0, y);
     if (conPin) { ctx.font = `${Math.round(tam * 0.8)}px ${FUENTE}`; ctx.fillText('📍', x0 - 76, y); ctx.font = `italic ${tam}px ${F_ELEG}`; }
@@ -247,55 +286,64 @@ function tarjetaLugar(ctx: Ctx, p: Project, t: number, ini: number) {
   ctx.restore();
 }
 
-/** Pegatinas con lo que pediste y su precio (encima de la carta). */
-function tarjetaCarta(ctx: Ctx, p: Project, t: number, ini: number) {
-  const i = p.info;
-  const items: { txt: string; precio: string }[] = [];
-  if (i.precio) items.push({ txt: i.bebida || 'Mi matcha', precio: conEuro(i.precio) });
-  if (i.comida && i.precioComida) items.push({ txt: i.comida, precio: conEuro(i.precioComida) });
-  const sitios = [[470, 540, -0.07], [600, 800, 0.05]] as const;
-  items.forEach((it, k) => {
-    const lt = t - ini - 0.15 - k * 0.4;
-    if (lt < 0) return;
-    const e = c01(lt / 0.32);
-    const [cx, cy, rot] = sitios[k];
-    ctx.save();
-    ctx.translate(cx, cy); ctx.rotate(rot); const sc = 0.2 + 0.8 * atras(e); ctx.scale(sc, sc);
-    ctx.globalAlpha = c01(e * 3);
-    ctx.font = `bold 56px ${F_SERIE}`;
-    const ls = lineas(ctx, it.txt, 520).slice(0, 2);
-    const ancho = Math.max(...ls.map((l) => ctx.measureText(l).width)) + 80;
-    const alto = ls.length * 66 + 56;
-    // pegatina blanca con borde y sombra
-    ctx.shadowColor = 'rgba(0,0,0,.35)'; ctx.shadowBlur = 22; ctx.shadowOffsetY = 8;
-    ctx.fillStyle = '#fff';
-    ctx.beginPath(); ctx.roundRect(-ancho / 2, -alto / 2, ancho, alto, 28); ctx.fill();
-    ctx.shadowColor = 'transparent';
-    ctx.fillStyle = '#26261F'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ls.forEach((l, q) => ctx.fillText(l, -30, -((ls.length - 1) * 66) / 2 + q * 66));
-    apuntarLocal(ctx, -ancho / 2, -alto / 2, ancho / 2 + 80, alto / 2 + 40);
-    // el precio, en un círculo amarillo pegado a la esquina
-    ctx.translate(ancho / 2 - 8, alto / 2 - 10); ctx.rotate(0.12);
-    ctx.font = `bold 62px ${F_SERIE}`;
-    const r = Math.max(92, ctx.measureText(it.precio).width / 2 + 26);
-    ctx.shadowColor = 'rgba(0,0,0,.3)'; ctx.shadowBlur = 14; ctx.shadowOffsetY = 5;
-    ctx.fillStyle = AMARILLO; ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill();
-    ctx.shadowColor = 'transparent';
-    ctx.fillStyle = '#26261F'; ctx.fillText(it.precio, 0, 2);
-    ctx.restore();
-  });
+/** Dónde va cada pegatina (centro y giro): la bebida arriba a la izquierda, la comida debajo a la derecha. */
+const SITIO_PEGATINA = [[470, 560, -0.07], [610, 800, 0.05]] as const;
+
+/**
+ * Pegatina con lo que pediste y su precio (encima de la carta). k = 0 la bebida, 1 la comida.
+ * El precio va en un círculo amarillo pegado a la derecha, sin tapar nunca el nombre.
+ */
+function tarjetaCarta(ctx: Ctx, p: Project, t: number, ini: number, k: 0 | 1, color = '#FFFFFF') {
+  const i = p.info, ciudad = ciudadDe(p);
+  const it = k === 0
+    ? (i.precio ? { txt: i.bebida || 'Mi matcha', precio: conMoneda(i.precio, ciudad) } : null)
+    : (i.comida && i.precioComida ? { txt: i.comida, precio: conMoneda(i.precioComida, ciudad) } : null);
+  if (!it) return;
+  const lt = t - ini - 0.15 - k * 0.35;
+  if (lt < 0) return;
+  const e = c01(lt / 0.32);
+  const [cx, cy, rot] = SITIO_PEGATINA[k];
+  ctx.save();
+  ctx.translate(cx, cy); ctx.rotate(rot); const sc = 0.2 + 0.8 * atras(e); ctx.scale(sc, sc);
+  ctx.globalAlpha = c01(e * 3);
+  ctx.textBaseline = 'middle';
+  ctx.font = `bold 62px ${F_SERIE}`;
+  const r = Math.max(88, ctx.measureText(it.precio).width / 2 + 26);
+  ctx.font = `bold 56px ${F_SERIE}`;
+  const ls = lineas(ctx, it.txt, 500).slice(0, 2);
+  const tw = Math.max(...ls.map((l) => ctx.measureText(l).width));
+  const padL = 40, padR = Math.max(50, 0.4 * r + 12);
+  const ancho = padL + tw + padR;
+  const alto = ls.length * 66 + 56;
+  const bx = ancho + 0.6 * r, by = -alto / 2 + 14; // centro del círculo del precio
+  ctx.translate(-(bx + r) / 2, 0); // todo el conjunto centrado
+  // pegatina (blanca, o del color que elijas)
+  ctx.shadowColor = 'rgba(0,0,0,.35)'; ctx.shadowBlur = 22; ctx.shadowOffsetY = 8;
+  ctx.fillStyle = color;
+  ctx.beginPath(); ctx.roundRect(0, -alto / 2, ancho, alto, 28); ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.fillStyle = claro(color) ? '#26261F' : '#fff'; ctx.textAlign = 'left';
+  ls.forEach((l, q) => ctx.fillText(l, padL, -((ls.length - 1) * 66) / 2 + q * 66 + 2));
+  apuntar(ctx, 0, Math.min(-alto / 2, by - r), bx + r, Math.max(alto / 2, by + r));
+  // el precio
+  ctx.save();
+  ctx.translate(bx, by); ctx.rotate(0.12);
+  ctx.shadowColor = 'rgba(0,0,0,.3)'; ctx.shadowBlur = 14; ctx.shadowOffsetY = 5;
+  ctx.fillStyle = AMARILLO; ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.font = `bold 62px ${F_SERIE}`; ctx.textAlign = 'center';
+  ctx.fillStyle = '#26261F'; ctx.fillText(it.precio, 0, 2);
+  ctx.restore();
+  ctx.restore();
 }
 
-/** Apunta un recuadro dibujado con el lienzo ya girado/escalado (para poder tocarlo y moverlo). */
-function apuntarLocal(ctx: Ctx, x0: number, y0: number, x1: number, y1: number) { apuntar(ctx, x0, y0, x1, y1); }
-
-const ETIQUETA: Partial<Record<Rotulo['tipo'], string>> = {
+export const ETIQUETA: Partial<Record<Rotulo['tipo'], string>> = {
   sitio: 'el sitio', bueno: '¿está bueno?', calidad: 'la calidad', consejo: 'mi consejo', comida: 'para picar',
   color: 'el color', textura: 'la textura', sabor: 'el sabor',
 };
 
 /** Una nota a mano: etiqueta subrayada en amarillo y tu frase escribiéndose. */
-function notaMano(ctx: Ctx, etiqueta: string, texto: string, t: number, ini: number, cy = 440, rot = -0.04) {
+function notaMano(ctx: Ctx, etiqueta: string, texto: string, t: number, ini: number, cy = 440, rot = -0.04, color = '#FFFFFF') {
   if (!texto.trim()) return;
   const loc = t - ini;
   ctx.save();
@@ -333,16 +381,16 @@ function notaMano(ctx: Ctx, etiqueta: string, texto: string, t: number, ini: num
     if (frac <= 0) return;
     ctx.save();
     ctx.beginPath(); ctx.rect(x - 10, yy - 60, (w + 20) * frac, 130); ctx.clip();
-    ctx.lineJoin = 'round'; ctx.lineWidth = 10; ctx.strokeStyle = 'rgba(20,20,16,.75)';
+    ctx.lineJoin = 'round'; ctx.lineWidth = 10; ctx.strokeStyle = contornoPara(color);
     ctx.strokeText(l, x, yy);
-    ctx.fillStyle = '#fff'; ctx.fillText(l, x, yy);
+    ctx.fillStyle = color; ctx.fillText(l, x, yy);
     ctx.restore();
   });
   ctx.restore();
 }
 
 /** Tu nota, a mano y rodeada con un círculo. */
-function tarjetaVeredicto(ctx: Ctx, p: Project, t: number, ini: number) {
+function tarjetaVeredicto(ctx: Ctx, p: Project, t: number, ini: number, color = '#FFFFFF') {
   const nota = (p.info.nota || '').trim();
   if (!nota) return;
   const loc = t - ini;
@@ -358,8 +406,8 @@ function tarjetaVeredicto(ctx: Ctx, p: Project, t: number, ini: number) {
   const sc = 0.3 + 0.7 * atras(e);
   ctx.save(); ctx.scale(sc, sc);
   ctx.font = `bold 190px ${F_SERIE}`;
-  ctx.lineWidth = 14; ctx.strokeText(nota, 0, 10);
-  ctx.fillStyle = '#fff'; ctx.fillText(nota, 0, 10);
+  ctx.lineWidth = 14; ctx.strokeStyle = contornoPara(color); ctx.strokeText(nota, 0, 10);
+  ctx.fillStyle = color; ctx.fillText(nota, 0, 10);
   const wn = ctx.measureText(nota).width;
   ctx.restore();
   // círculo de rotulador, dibujándose
@@ -381,14 +429,32 @@ function tarjetaVeredicto(ctx: Ctx, p: Project, t: number, ini: number) {
   ctx.restore();
 }
 
-function tarjetaLibre(ctx: Ctx, txt: string, t: number, ini: number) {
-  notaMano(ctx, '', txt, t, ini, 720, -0.03);
+/** Texto libre: sale en el centro del vídeo al momento, con letra a mano y el color que elijas. */
+function tarjetaLibre(ctx: Ctx, txt: string, t: number, ini: number, color = '#FFFFFF') {
+  const texto = txt.trim() || 'Escribe aquí';
+  const e = c01((t - ini) / 0.18);
+  const cy = 960;
+  ctx.save();
+  ctx.translate(XC, cy); ctx.rotate(-0.03); const sc = 0.85 + 0.15 * e; ctx.scale(sc, sc); ctx.translate(-XC, -cy);
+  ctx.globalAlpha = 0.4 + 0.6 * e;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.font = `bold 96px ${F_MANO}`;
+  const ls = lineas(ctx, texto, 900).slice(0, 4);
+  const y0 = cy - ((ls.length - 1) * 112) / 2;
+  ls.forEach((l, q) => {
+    const w = ctx.measureText(l).width, y = y0 + q * 112;
+    apuntar(ctx, XC - w / 2 - 16, y - 62, XC + w / 2 + 16, y + 62);
+    ctx.lineJoin = 'round'; ctx.lineWidth = 13; ctx.strokeStyle = contornoPara(color);
+    ctx.strokeText(l, XC, y);
+    ctx.fillStyle = color; ctx.fillText(l, XC, y);
+  });
+  ctx.restore();
 }
 
 /** Altura del centro de cada tarjeta (su sitio de siempre). */
 export const CENTRO_ROTULO: Record<Rotulo['tipo'], number> = {
-  gancho: 1100, lugar: 1230, carta: 660, sitio: 520, bueno: 520, calidad: 520, consejo: 520, comida: 520,
-  color: 520, textura: 520, sabor: 520, veredicto: 600, libre: 760,
+  gancho: 1100, lugar: 1230, carta: 560, carta2: 800, ciudad: 760, sitio: 520, bueno: 520, calidad: 520, consejo: 520, comida: 520,
+  color: 520, textura: 520, sabor: 520, veredicto: 600, libre: 960,
 };
 
 function dibujarRotulo(ctx: Ctx, p: Project, r: Rotulo, t: number, ini: number) {
@@ -402,15 +468,18 @@ function dibujarRotulo(ctx: Ctx, p: Project, r: Rotulo, t: number, ini: number) 
 }
 
 function tarjeta(ctx: Ctx, p: Project, r: Rotulo, t: number, ini: number) {
-  const i = p.info;
+  const i = p.info, col = r.color;
+  const etq = r.etiqueta ?? ETIQUETA[r.tipo] ?? '';
   switch (r.tipo) {
     case 'gancho': return introSerie(ctx, p, t, ini);
-    case 'lugar': return tarjetaLugar(ctx, p, t, ini);
-    case 'carta': return tarjetaCarta(ctx, p, t, ini);
-    case 'veredicto': return tarjetaVeredicto(ctx, p, t, ini);
-    case 'libre': return tarjetaLibre(ctx, r.texto ?? '', t, ini);
-    case 'comida': return notaMano(ctx, ETIQUETA.comida!, [i.comida, i.precioComida && conEuro(i.precioComida)].filter(Boolean).join(' · '), t, ini);
-    default: return notaMano(ctx, ETIQUETA[r.tipo] ?? '', (i as any)[r.tipo] ?? '', t, ini);
+    case 'lugar': return tarjetaLugar(ctx, p, t, ini, col);
+    case 'carta': return tarjetaCarta(ctx, p, t, ini, 0, col);
+    case 'carta2': return tarjetaCarta(ctx, p, t, ini, 1, col);
+    case 'veredicto': return tarjetaVeredicto(ctx, p, t, ini, col);
+    case 'libre': return tarjetaLibre(ctx, r.texto ?? '', t, ini, col);
+    case 'ciudad': return etiquetaCiudad(ctx, p, t - ini, XC, CENTRO_ROTULO.ciudad!);
+    case 'comida': return notaMano(ctx, etq, [i.comida, i.precioComida && conMoneda(i.precioComida, ciudadDe(p))].filter(Boolean).join(' · '), t, ini, 440, -0.04, col);
+    default: return notaMano(ctx, etq, (i as any)[r.tipo] ?? '', t, ini, 440, -0.04, col);
   }
 }
 
@@ -462,20 +531,23 @@ export function zonaSegura(ctx: Ctx) {
 }
 
 /** Superposiciones (textos, tarjetas, subtítulos) para el instante t. */
-export function dibujarCapas(ctx: Ctx, p: Project, t: number, gs: Word[][]) {
+export function dibujarCapas(ctx: Ctx, p: Project, t: number, gs: Word[][], completo: string | null = null) {
   const r = rangos(p.segments);
   const m = new Map<string, Recuadro>();
   recuadros.set(ctx, m);
-  // la parte graciosa va limpia: solo la imagen en blanco y negro, sin textos ni subtítulos
-  if (r.tomas && t >= r.tomas[0] && t < r.tomas[1]) return;
+  // la parte graciosa va limpia: sin textos automáticos ni subtítulos (solo los que añadas tú)
+  const enTomas = !!r.tomas && t >= r.tomas[0] && t < r.tomas[1];
   let conLugar = false;
   for (const ro of rotulosDe(p)) {
+    if (enTomas && ro.tipo !== 'libre') continue;
     const [a, b] = rangoRotulo(p.segments, ro);
     if (t < a || t >= b) continue;
     apuntando = { m, id: ro.id };
-    try { dibujarRotulo(ctx, p, ro, t, a); } finally { apuntando = null; }
+    // el texto que estás editando se ve ya entero (sin esperar a su animación)
+    try { dibujarRotulo(ctx, p, ro, ro.id === completo ? Math.max(t, a + 8) : t, a); } finally { apuntando = null; }
     if (ro.tipo === 'lugar' && !ro.pos) conLugar = true;
   }
+  if (enTomas) return;
   // con el nombre del sitio abajo, los subtítulos suben para no pisarlo
   if (p.subsOn && gs.length) subtitulos(ctx, gs, t, conLugar ? 820 : 1120);
 }
@@ -512,9 +584,10 @@ export function dibujarPortada(ctx: Ctx, img: CanvasImageSource, iw: number, ih:
     if (p.info.zona) { ctx.font = `italic 56px ${F_ELEG}`; ctx.fillText(p.info.zona, XC, 1250 + px * 0.5 + 40); }
     ctx.restore();
   }
+  if (fueraDeCasa(p)) etiquetaCiudad(ctx, p, 9, XC, 1110);
   // pegatinas: precio y nota
   const pegas: { txt: string; amarillo: boolean }[] = [];
-  if (p.info.precio) pegas.push({ txt: conEuro(p.info.precio), amarillo: true });
+  if (p.info.precio) pegas.push({ txt: conMoneda(p.info.precio, ciudadDe(p)), amarillo: true });
   if (p.info.nota) pegas.push({ txt: p.info.nota, amarillo: false });
   pegas.forEach((pg, k) => {
     const cx = pegas.length === 1 ? XC : k === 0 ? 360 : 720, cy = 1500, rot = k === 0 ? -0.09 : 0.07;
