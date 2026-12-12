@@ -9,6 +9,10 @@ export const ORDEN_VOZ: SectionId[] = ['lugar', 'carta', 'sorbo', 'ficha', 'comi
 
 const conArt = (b: string) => (/^(un|una|el|la|unos|unas)\s/i.test(b) ? b : 'un ' + b);
 const frase = (t: string) => { const x = t.trim(); return x ? x.charAt(0).toUpperCase() + x.slice(1).replace(/([^.!?…])$/, '$1.') : ''; };
+/** «muy pequeño y acogedor» va con «un sitio»; «bastante mona e íntima», con «una cafetería». */
+const NO_GENERO = /^(muy|poco|bastante|como|todo|demasiado|algo|mejor|peor|menor|mayor|por|color|sabor|interior|exterior|centro|barrio|ambiente|precio|ruido|trabajo|rato|o)$/i;
+const masculino = (t: string) => t.split(/[\s,]+/).some((w) => /^[a-záéíóúñ]+(?:o|os|or|ores)$/i.test(w) && !NO_GENERO.test(w));
+
 const ciudadInfo = (i: Info) => (i.ciudad || ajustes().ciudad || 'Madrid').trim();
 
 /** Lo que dices del precio, como en tu Día 1 («Así de feliz estaba por haber pagado menos de 5 euros…»). */
@@ -33,7 +37,7 @@ function sobrePrecio(i: Info) {
 export function guionPorDefecto(i: Info, _frases: Partial<Record<SectionId, string>> = {}, aprender = true): Partial<Record<SectionId, string>> {
   const nota = i.nota ? i.nota.replace('/10', ' sobre diez').replace(',', ' coma ') : '';
   const g: Partial<Record<SectionId, string>> = {
-    lugar: `Hoy hemos venido a ${i.lugar || 'esta cafetería'}${i.sitio ? `, una cafetería ${minus(i.sitio)}` : ''}.`,
+    lugar: `Hoy hemos venido a ${i.lugar || 'esta cafetería'}${i.sitio ? `, ${masculino(i.sitio) ? 'un sitio' : 'una cafetería'} ${minus(i.sitio)}` : ''}.`,
     carta: `Yo me pedí ${conArt(minus(i.bebida || 'matcha latte'))}${i.comida ? ` y para compartir ${minus(i.comida)}` : ''}.`,
     sorbo: `Esa soy yo disfrutando del matcha, que me pareció que estaba ${i.bueno ? minus(i.bueno).replace(/[.!]$/, '') : 'bastante bueno'}.`,
     ficha: i.calidad ? frase(i.calidad) : '',

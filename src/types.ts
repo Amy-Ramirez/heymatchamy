@@ -191,6 +191,8 @@ export interface Project {
   seccionesMontaje?: SectionId[];
   /** cuándo lo diste por terminado (la app aprende de él) */
   terminado?: number;
+  /** la nota de voz de la cafetería (rellena los datos sola) */
+  notaVoz?: { estado: 'pendiente' | 'hecha' | 'error'; texto?: string; entendido?: string[]; error?: string };
   editado?: number;      // última vez que cambiaste algo en el editor
   finalCreado?: number;  // cuándo se creó el MP4 final guardado
 }

@@ -10,6 +10,7 @@ import { guionPorDefecto, textoPublicacion, ORDEN_VOZ, type Red } from './lib/gu
 import { aplicarVoz, ajustarAlGuion, hayVoz } from './lib/voz';
 import { aprenderDe, dichoAntes, frasesTuyas, olvidar, prefMusica, prefSubs, resumenAprendido } from './lib/aprender';
 import { corregirSubs, prepararEditado, recortarSubs } from './lib/editado';
+import { procesarNota } from './lib/nota';
 import { bandera, ciudadDe, conMoneda, diaDe, notaNum } from './lib/serie';
 import { extraerIntro, hayIntro, quitarIntro, cargarIntro } from './lib/intro';
 import { Player } from './lib/player';
@@ -70,7 +71,7 @@ function Inicio({ abrir, nuevo, editado, ajustes: irAjustes }: { abrir: (p: Proj
       </div>}
       <button class="btn grande" onClick={nuevo}>＋ Nuevo vídeo</button>
       <button class="btn sec" onClick={editado}>📼 Ya tengo el vídeo editado <small class="suave">(solo pegatinas, subtítulos y portada)</small></button>
-      <ol class="pasos-inicio"><li>Sube los vídeos de la cafetería</li><li>Toca lo que pediste y qué te pareció</li><li>Ya sale terminado: si quieres, graba tu voz (entera o por partes)</li><li>Descarga el vídeo y la portada, y dalo por terminado</li></ol>
+      <ol class="pasos-inicio"><li>Sube los vídeos de la cafetería</li><li>Toca lo que pediste y qué te pareció (o cuéntamelo en una nota de voz)</li><li>Ya sale terminado: si quieres, graba tu voz (entera o por partes)</li><li>Descarga el vídeo y la portada, y dalo por terminado</li></ol>
       <button class="btn sec" onClick={() => setTips(!tips)}>📋 Qué grabar en cada cafetería</button>
       {tips && <ListaPlanos />}
       {ranking.length > 1 && <>
@@ -208,6 +209,9 @@ function Nuevo({ id, volver, montar: irMontar }: { id?: string; volver: () => vo
   const [recorte, setRecorte] = useState<{ blob: Blob; clipId: string; inicial?: { start: number; dur: number } } | null>(null);
   const infoRef = useRef(info); infoRef.current = info;
   const autoRef = useRef<Project['auto']>({});
+  const [notaEst, setNotaEst] = useState('');
+  const [grabNota, setGrabNota] = useState(false);
+  const recNota = useRef<MediaRecorder | null>(null);
 
   // proyecto existente (reanudar) o número de día para uno nuevo
   useEffect(() => {
@@ -217,6 +221,7 @@ function Nuevo({ id, volver, montar: irMontar }: { id?: string; volver: () => vo
         if (!q) return volver();
         setP(q); setInfo({ ...INFO0(diaDe(q)), ...q.info }); autoRef.current = q.auto ?? {};
         if (q.pendientes?.length) arrancar(id);
+        if (q.notaVoz?.estado === 'pendiente') escucharNota(id);
       } else {
         // el día siguiente al último que hiciste (el Día 1 ya está publicado)
         const ps = await listarProyectos();
@@ -259,6 +264,37 @@ function Nuevo({ id, volver, montar: irMontar }: { id?: string; volver: () => vo
     await guardarProyecto(q);
     setPid(q.id); setP(q);
     return q.id;
+  }
+
+  // ---- la nota de voz: la cuentas y se rellena todo
+  async function guardarNota(b: Blob) {
+    const id = await asegurarProyecto();
+    setNotaEst('Guardando tu nota…');
+    await guardarArchivo(`${id}/nota`, b);
+    const q = await actualizarProyecto(id, (x) => { x.notaVoz = { estado: 'pendiente' }; });
+    if (q) setP(q);
+    escucharNota(id);
+  }
+  async function escucharNota(id: string) {
+    try {
+      const r = await procesarNota(id, ajustes().ciudad || 'Madrid', setNotaEst);
+      if (r) setInfo((i) => ({ ...i, ...r.info }));
+      const q = await cargarProyecto(id);
+      if (q) setP(q);
+      setNotaEst('');
+    } catch (e) { setNotaEst('No he podido escuchar tu nota: ' + (e as Error).message); }
+  }
+  async function grabarNota() {
+    if (grabNota) { recNota.current?.stop(); return; }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const tipo = MediaRecorder.isTypeSupported('audio/mp4') ? 'audio/mp4' : 'audio/webm';
+      const m = new MediaRecorder(stream, { mimeType: tipo });
+      const trozos: Blob[] = [];
+      m.ondataavailable = (e) => trozos.push(e.data);
+      m.onstop = () => { stream.getTracks().forEach((t) => t.stop()); setGrabNota(false); guardarNota(new Blob(trozos, { type: tipo })); };
+      recNota.current = m; m.start(); setGrabNota(true); setNotaEst('');
+    } catch (e) { setNotaEst('No puedo usar el micrófono: ' + (e as Error).message); }
   }
 
   async function elegirVideos(fs: File[]) {
@@ -317,6 +353,21 @@ function Nuevo({ id, volver, montar: irMontar }: { id?: string; volver: () => vo
           <b>Día {info.dia ?? 2}</b>
           <button class="mini" onClick={() => set('dia', (info.dia ?? 2) + 1)}>+</button>
         </div>
+      </div>
+
+      <div class="tarjeta nota-voz">
+        <b>🎙 ¿Sin ganas de rellenar? Cuéntamelo</b>
+        <p class="suave">Graba una nota de voz en la cafetería (aquí o en Notas de voz, y la subes luego) diciendo dónde estás, qué pediste y cuánto costó, qué te pareció el matcha, cómo es el sitio, tu consejo y tu nota. Como hablas tú: yo relleno todo lo de abajo.</p>
+        <div class="fila">
+          <button class={grabNota ? 'btn rec' : 'btn'} onClick={grabarNota}>{grabNota ? '■ Parar y rellenar' : '🎙 Grabar nota'}</button>
+          {!grabNota && <label class="btn sec subir-audio">📁 Subir nota<input type="file" accept="audio/*,video/*" onChange={(e) => { const x = (e.target as HTMLInputElement).files?.[0]; if (x) guardarNota(x); (e.target as HTMLInputElement).value = ''; }} /></label>}
+        </div>
+        {notaEst && <p class="estado">{notaEst}</p>}
+        {!notaEst && p?.notaVoz?.estado === 'hecha' && <details class="oido">
+          <summary>✅ {p.notaVoz.entendido?.length ? `He rellenado: ${p.notaVoz.entendido.join(', ')}` : 'Te he escuchado, pero no he sacado datos: rellénalos abajo'}. Revísalo abajo.</summary>
+          <p class="suave">Lo que oí: «{p.notaVoz.texto}»</p>
+        </details>}
+        {!notaEst && p?.notaVoz?.estado === 'error' && <p class="aviso">No pude escuchar la nota ({p.notaVoz.error}). Vuelve a subirla.</p>}
       </div>
 
       <h3 class="paso"><i>1</i> Tus vídeos</h3>
@@ -449,13 +500,20 @@ function Recortador({ blob, inicial, listo, cancelar }: { blob: Blob; inicial?: 
 function Montando({ id, listo, volver }: { id: string; listo: () => void; volver: () => void }) {
   const [e, setE] = useState<Estado | null>(null);
   const [fallo, setFallo] = useState('');
+  const [nota, setNota] = useState('');
   useEffect(() => suscribir((x) => { if (x?.id === id) setE(x); }), [id]);
   useEffect(() => {
     let vivo = true;
     (async () => {
       await pantallaEncendida(true);
-      const p = await esperarFin(id);
+      let p = await esperarFin(id);
       if (!vivo) return;
+      // la nota de voz rellena los datos antes de montar (si aún no se había escuchado)
+      if (p?.notaVoz?.estado === 'pendiente') {
+        try { await procesarNota(id, ajustes().ciudad || 'Madrid', (m) => vivo && setNota(m)); } catch { /* se queda con lo que hay */ }
+        p = await cargarProyecto(id);
+        setNota('');
+      }
       if (!p || !p.clips.some((c) => !c.soloGraciosa)) { setFallo('No he podido leer ninguno de los vídeos. Prueba a elegirlos otra vez.'); return; }
       await actualizarProyecto(id, (q) => {
         q.tomasCands = candidatasTomas(q.clips);
@@ -483,7 +541,7 @@ function Montando({ id, listo, volver }: { id: string; listo: () => void; volver
       <h2>Montando tu vídeo</h2>
       {fallo ? <><p>{fallo}</p><button class="btn" onClick={volver}>Volver</button></> : <>
         <div class="barra"><div style={{ width: `${Math.round(f * 100)}%` }} /></div>
-        <p>{e?.activo ? e.msg : 'Eligiendo los mejores planos…'}</p>
+        <p>{nota || (e?.activo ? e.msg : 'Eligiendo los mejores planos…')}</p>
         <p class="suave">Estoy viendo cada clip: dónde está el matcha, la fachada, tu sorbo, la comida… Deja la app abierta y el móvil sin bloquear. Si se cierra, al volver sigue donde lo dejó.</p>
       </>}
     </div>
