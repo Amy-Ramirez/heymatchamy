@@ -65,6 +65,118 @@ export function quitarTramo(tomas: TomaVoz[], a: number, b: number): TomaVoz[] {
   return out.filter((t) => t.dur > 0.15);
 }
 
+// ------------------------------------------------------------------ editar tu voz como en CapCut
+const r3 = (x: number) => +x.toFixed(3);
+const entre = (x: number, a: number, b: number) => Math.max(a, Math.min(b, x));
+/** Lo más corto que puede quedar un trozo de voz. */
+export const MIN_TROZO = 0.2;
+
+/** Dónde puede ir tu voz: después de la intro (que ya lleva la del Día 1) y antes de las tomas falsas. */
+export function zonaVoz(p: Project): [number, number] {
+  const r = rangos(p.segments);
+  return [r.gancho?.[1] ?? 0, r.tomas?.[0] ?? duracionTotal(p.segments)];
+}
+
+/** Hueco libre alrededor de un trozo: del final del anterior al principio del siguiente. */
+export function huecoToma(p: Project, id: string): [number, number] {
+  const tk = (p.tomas ?? []).find((x) => x.id === id);
+  let [lo, hi] = zonaVoz(p);
+  if (!tk) return [lo, hi];
+  lo = Math.min(lo, tk.en); hi = Math.max(hi, tk.en + tk.dur);
+  for (const o of p.tomas ?? []) {
+    if (o.id === id) continue;
+    if (o.en + o.dur <= tk.en + 0.01) lo = Math.max(lo, o.en + o.dur);
+    else if (o.en >= tk.en - 0.01) hi = Math.min(hi, o.en);
+  }
+  return [lo, hi];
+}
+
+/** Lleva un trozo de voz a otro momento del vídeo (sin pisar los de al lado). */
+export function moverToma(q: Project, id: string, en: number) {
+  const x = q.tomas?.find((y) => y.id === id);
+  if (!x) return;
+  const [lo, hi] = huecoToma(q, id);
+  x.en = r3(entre(en, lo, Math.max(lo, hi - x.dur)));
+}
+
+/**
+ * Recorta un trozo por el principio o el final: `nuevo` es dónde queda ese borde en el vídeo.
+ * `largo` es lo que dura la grabación (no se puede alargar más allá de lo grabado).
+ */
+export function recortarToma(q: Project, id: string, lado: 'ini' | 'fin', nuevo: number, largo: number) {
+  const x = q.tomas?.find((y) => y.id === id);
+  if (!x) return;
+  const [lo, hi] = huecoToma(q, id);
+  if (lado === 'ini') {
+    const a = entre(nuevo, Math.max(lo, x.en - x.desde), x.en + x.dur - MIN_TROZO);
+    const d = a - x.en;
+    x.en = r3(a); x.desde = r3(x.desde + d); x.dur = r3(x.dur - d);
+  } else {
+    const b = entre(nuevo, x.en + MIN_TROZO, Math.min(hi, x.en + largo - x.desde));
+    x.dur = r3(b - x.en);
+  }
+}
+
+/** Corta un trozo en dos en el instante `en` del vídeo. Devuelve el id del segundo trozo (o null). */
+export function dividirToma(q: Project, id: string, en: number): string | null {
+  const l = q.tomas ?? [];
+  const i = l.findIndex((y) => y.id === id);
+  const x = l[i];
+  if (!x) return null;
+  const c = en - x.en;
+  if (c < MIN_TROZO || c > x.dur - MIN_TROZO) return null;
+  const nid = x.id.slice(0, 12) + '-' + Math.random().toString(36).slice(2, 6);
+  l.splice(i + 1, 0, { ...JSON.parse(JSON.stringify(x)), id: nid, en: r3(en), desde: r3(x.desde + c), dur: r3(x.dur - c) });
+  x.dur = r3(c);
+  return nid;
+}
+
+/** Trozos de la grabación en los que hablas (en segundos de la grabación), sin los silencios largos. */
+export function tramosConVoz(buf: AudioBuffer, desde: number, dur: number, minSilencio = 0.45, margen = 0.12): [number, number][] {
+  const sr = buf.sampleRate, d = buf.getChannelData(0), PASO = 0.02, n = Math.round(sr * PASO);
+  const i0 = Math.max(0, Math.floor(desde * sr)), i1 = Math.min(d.length, Math.floor((desde + dur) * sr));
+  const rms: number[] = [];
+  for (let i = i0; i < i1; i += n) {
+    let s = 0;
+    const e = Math.min(i1, i + n);
+    for (let k = i; k < e; k++) s += d[k] * d[k];
+    rms.push(Math.sqrt(s / Math.max(1, e - i)));
+  }
+  if (!rms.length) return [];
+  const ord = [...rms].sort((a, b) => a - b);
+  const bajo = ord[Math.floor(ord.length * 0.1)], alto = ord[Math.floor(ord.length * 0.95)];
+  const umbral = Math.max(0.003, bajo + (alto - bajo) * 0.12);
+  const habla = rms.map((v) => v > umbral);
+  const out: [number, number][] = [];
+  let ini = -1, ultimo = -1;
+  for (let k = 0; k < habla.length; k++) {
+    if (!habla[k]) continue;
+    if (ini < 0) ini = k;
+    else if ((k - ultimo - 1) * PASO >= minSilencio) { out.push([ini, ultimo + 1]); ini = k; }
+    ultimo = k;
+  }
+  if (ini >= 0) out.push([ini, ultimo + 1]);
+  const fin = desde + dur;
+  return out.map(([a, b]) => [r3(Math.max(desde, desde + a * PASO - margen)), r3(Math.min(fin, desde + b * PASO + margen))]);
+}
+
+/**
+ * Quita los silencios largos de un trozo: el primer trozo empieza donde empiezas a hablar
+ * y el resto va seguido, sin las pausas. Devuelve los trozos nuevos (o el mismo si no hay nada que quitar).
+ */
+export function quitarSilencios(x: TomaVoz, buf: AudioBuffer): TomaVoz[] {
+  const tr = tramosConVoz(buf, x.desde, x.dur);
+  if (!tr.length) return [x];
+  const quita = x.dur - tr.reduce((s, [a, b]) => s + b - a, 0);
+  if (quita < 0.3) return [x];
+  let en = x.en + (tr[0][0] - x.desde);
+  return tr.map(([a, b], k) => {
+    const n: TomaVoz = { ...JSON.parse(JSON.stringify(x)), id: k ? x.id.slice(0, 12) + '-' + Math.random().toString(36).slice(2, 6) : x.id, en: r3(en), desde: a, dur: r3(b - a) };
+    en += b - a;
+    return n;
+  });
+}
+
 /** Cuánto de un tramo tiene tu voz (0..1). */
 export function conVoz(p: Project, a: number, b: number): number {
   let s = 0;

@@ -1,9 +1,10 @@
-// Editor tipo CapCut: línea de tiempo con el cursor fijo en el centro, pista de vídeo y pista de textos.
-// Cada clip se alarga o acorta arrastrando sus bordes; los textos igual.
+// Editor tipo CapCut: línea de tiempo con el cursor fijo en el centro y pistas de vídeo, textos, tu voz y subtítulos.
+// Cada clip se alarga o acorta arrastrando sus bordes; los textos y tu voz igual (tu voz, además, se mueve arrastrándola).
 import { useEffect, useRef, useState } from 'preact/hooks';
-import type { Info, Project, Rotulo, Segment, SectionId, Zoom } from './types';
+import type { Info, Project, Rotulo, Segment, SectionId, TomaVoz, Zoom } from './types';
 import { SECCIONES } from './types';
-import { duracionTotal, uid } from './lib/autoedit';
+import { duracionTotal, rangos, uid } from './lib/autoedit';
+import { moverToma, palabrasDe, palabrasTomas, recortarToma, zonaVoz } from './lib/voz';
 import { anclaEn, NOMBRE_ROTULO, rangoRotulo, rotulosDe, tiempoAncla } from './lib/rotulos';
 import { COLORES, ETIQUETA } from './lib/render';
 import { restaurarParte } from './lib/restaurar';
@@ -41,9 +42,49 @@ export function conRotulos(q: Project) {
   return q.rotulos!;
 }
 
-export function Pistas({ p, t, playing, sel, selR, onSel, onSelR, seek, cambiar }: {
-  p: Project; t: number; playing: boolean; sel: string | null; selR: string | null;
-  onSel: (id: string | null) => void; onSelR: (id: string | null) => void; seek: (t: number) => void; cambiar: Cambiar;
+/** Lo que estás grabando ahora (o acabas de grabar, sin guardar): se ve en la pista de tu voz. */
+export type Grabacion = { a: number; b: number; pend: boolean } | null;
+
+/** Picos de una grabación, uno por cada píxel de la línea de tiempo. */
+const picosCache = new WeakMap<AudioBuffer, Float32Array>();
+function picos(buf: AudioBuffer) {
+  let pk = picosCache.get(buf);
+  if (pk) return pk;
+  const d = buf.getChannelData(0), n = Math.ceil(buf.duration * PX), paso = buf.sampleRate / PX;
+  pk = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    let m = 0;
+    const e = Math.min(d.length, Math.floor((i + 1) * paso));
+    for (let k = Math.floor(i * paso); k < e; k += 4) { const v = Math.abs(d[k]); if (v > m) m = v; }
+    pk[i] = m;
+  }
+  picosCache.set(buf, pk);
+  return pk;
+}
+
+/** La onda de un trozo de tu voz. */
+function Onda({ buf, desde, dur }: { buf?: AudioBuffer; desde: number; dur: number }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const c = ref.current;
+    if (!c || !buf) return;
+    const w = Math.max(1, Math.round(dur * PX)), h = 30;
+    c.width = w; c.height = h;
+    const g = c.getContext('2d')!;
+    g.clearRect(0, 0, w, h);
+    const pk = picos(buf), i0 = Math.round(desde * PX);
+    let max = 0.04;
+    for (let i = 0; i < w; i++) max = Math.max(max, pk[i0 + i] ?? 0);
+    g.fillStyle = 'rgba(255,255,255,.55)';
+    for (let i = 0; i < w; i++) { const a = Math.max(1, ((pk[i0 + i] ?? 0) / max) * (h - 4)); g.fillRect(i, (h - a) / 2, 1, a); }
+  }, [buf, desde, dur]);
+  return <canvas ref={ref} class="onda" style={{ width: `${dur * PX}px` }} />;
+}
+
+export function Pistas({ p, t, playing, sel, selR, selV, onSel, onSelR, onSelV, seek, cambiar, bufs, grab }: {
+  p: Project; t: number; playing: boolean; sel: string | null; selR: string | null; selV: string | null;
+  onSel: (id: string | null) => void; onSelR: (id: string | null) => void; onSelV: (id: string | null) => void;
+  seek: (t: number) => void; cambiar: Cambiar; bufs: Map<string, AudioBuffer>; grab: Grabacion;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const prog = useRef(-1); // posición que hemos puesto nosotros (para no confundirla con tu dedo)
@@ -80,7 +121,7 @@ export function Pistas({ p, t, playing, sel, selR, onSel, onSelR, seek, cambiar 
   function tirador(e: PointerEvent, aplicar: (d: number, q: Project, base: Project) => void) {
     e.stopPropagation(); e.preventDefault();
     const el = e.currentTarget as HTMLElement;
-    el.setPointerCapture?.(e.pointerId);
+    try { el.setPointerCapture?.(e.pointerId); } catch { /* sin captura también funciona */ }
     const x0 = e.clientX;
     const base: Project = JSON.parse(JSON.stringify(p));
     arrastrando.current = true;
@@ -117,10 +158,34 @@ export function Pistas({ p, t, playing, sel, selR, onSel, onSelR, seek, cambiar 
     else qr.b = anclaEn(q.segments, Math.min(total, Math.max(a + MIN, b + d)), true);
   });
 
+  // tu voz: arrastrar un borde la recorta; arrastrar el trozo (ya elegido) lo mueve
+  const bordeVoz = (tk: TomaVoz, lado: 'ini' | 'fin') => (e: PointerEvent) => tirador(e, (d, q, base) => {
+    const b = base.tomas?.find((y) => y.id === tk.id);
+    if (!b) return;
+    q.tomas = JSON.parse(JSON.stringify(base.tomas));
+    recortarToma(q, tk.id, lado, lado === 'ini' ? b.en + d : b.en + b.dur + d, bufs.get(tk.archivo)?.duration ?? b.desde + b.dur);
+  });
+  const moverVoz = (tk: TomaVoz) => (e: PointerEvent) => tirador(e, (d, q, base) => {
+    const b = base.tomas?.find((y) => y.id === tk.id);
+    if (!b) return;
+    q.tomas = JSON.parse(JSON.stringify(base.tomas));
+    moverToma(q, tk.id, b.en + d);
+  });
+  const tomas = p.tomas ?? [];
+  const r = rangos(p.segments);
+  const [z0] = zonaVoz(p);
+  const dejado = tomas.reduce((m, y) => Math.max(m, y.en + y.dur), 0);
+  // subtítulos: un bloque por escena (lo que va de la primera a la última palabra)
+  const subs = palabrasDe(p);
+  const escenas = p.subsOn === false ? [] : (Object.entries(r) as [SectionId, [number, number]][])
+    .filter(([s]) => s !== 'tomas')
+    .map(([s, [a, b]]) => { const ws = subs.filter((w) => w.a >= a - 0.01 && w.a < b); return ws.length ? { s, a: ws[0].a, b: Math.min(b, ws[ws.length - 1].b + 0.25) } : null; })
+    .filter(Boolean) as { s: SectionId; a: number; b: number }[];
+
   let x = 0;
   return (
     <div class="pistas-caja">
-      <div class="pistas" ref={ref} onScroll={alDesplazar} onClick={() => { onSel(null); onSelR(null); }}>
+      <div class="pistas" ref={ref} onScroll={alDesplazar} onClick={() => { onSel(null); onSelR(null); onSelV(null); }}>
         <div class="pistas-dentro" style={{ width: `${total * PX + ancho}px`, paddingLeft: `${ancho / 2}px`, paddingRight: `${ancho / 2}px` }}>
           <div class="pista-video">
             {p.segments.map((s) => {
@@ -131,7 +196,7 @@ export function Pistas({ p, t, playing, sel, selR, onSel, onSelR, seek, cambiar 
               return (
                 <div key={s.id} class={on ? 'clip on' : 'clip'}
                   style={{ width: `${s.dur * PX}px`, borderTopColor: color, backgroundImage: c ? `url(${c.thumb})` : '', filter: s.bw ? 'grayscale(1)' : '' }}
-                  onClick={(e) => { e.stopPropagation(); onSelR(null); onSel(s.id); seek(a + 0.01); }}>
+                  onClick={(e) => { e.stopPropagation(); onSelR(null); onSelV(null); onSel(s.id); seek(a + 0.01); }}>
                   <span class="clip-dur">{s.dur.toFixed(1)}s{s.speed !== 1 ? ` · ${+s.speed.toFixed(2)}×` : ''}{s.clipVol > 1.05 ? ' 🔊' : ''}</span>
                   {on && <><div class="tirador izq" onPointerDown={bordeClip(s, 'ini')} /><div class="tirador der" onPointerDown={bordeClip(s, 'fin')} /></>}
                 </div>
@@ -144,13 +209,42 @@ export function Pistas({ p, t, playing, sel, selR, onSel, onSelR, seek, cambiar 
               const on = selR === r.id;
               return (
                 <div key={r.id} class={on ? 'texto on' : 'texto'} style={{ left: `${a * PX}px`, width: `${(b - a) * PX}px` }}
-                  onClick={(e) => { e.stopPropagation(); onSel(null); onSelR(r.id); seek(a + 0.01); }}>
+                  onClick={(e) => { e.stopPropagation(); onSel(null); onSelV(null); onSelR(r.id); seek(a + 0.01); }}>
                   <span>T · {r.tipo === 'libre' ? (r.texto || 'Texto') : NOMBRE_ROTULO[r.tipo]}</span>
                   {on && <><div class="tirador izq" onPointerDown={bordeTexto(r, 'a')} /><div class="tirador der" onPointerDown={bordeTexto(r, 'b')} /></>}
                 </div>
               );
             })}
           </div>
+          {p.modo !== 'editado' && <div class="pista-voz">
+            {r.gancho && <div class="voz-fija" style={{ left: 0, width: `${r.gancho[1] * PX}px` }}><span>🎙 Intro</span></div>}
+            {r.tomas && <div class="voz-fija" style={{ left: `${r.tomas[0] * PX}px`, width: `${(r.tomas[1] - r.tomas[0]) * PX}px` }}><span>🔊 Su sonido</span></div>}
+            {!tomas.length && !grab && <div class="voz-vacia" style={{ left: `${z0 * PX}px` }}>🎙 Aquí irá tu voz</div>}
+            {tomas.map((tk) => {
+              const on = selV === tk.id;
+              const ws = palabrasTomas({ ...p, tomas: [tk] });
+              return (
+                <div key={tk.id} class={on ? 'voz on' : 'voz'} style={{ left: `${tk.en * PX}px`, width: `${tk.dur * PX}px` }}
+                  onPointerDown={on ? moverVoz(tk) : undefined}
+                  onClick={(e) => { e.stopPropagation(); onSel(null); onSelR(null); onSelV(tk.id); if (!on && (t < tk.en || t > tk.en + tk.dur)) seek(tk.en + 0.01); }}>
+                  <Onda buf={bufs.get(tk.archivo)} desde={tk.desde} dur={tk.dur} />
+                  {ws.map((w, k) => <i class="pal" style={{ left: `${(w.a - tk.en) * PX}px`, maxWidth: `${Math.max(8, ((ws[k + 1]?.a ?? tk.en + tk.dur) - w.a) * PX - 2)}px` }}>{w.w}</i>)}
+                  {!tk.dicho && <i class="pal sin">{tk.fallo ? '⚠️' : '…'}</i>}
+                  {on && <><div class="tirador izq" onPointerDown={bordeVoz(tk, 'ini')} /><div class="tirador der" onPointerDown={bordeVoz(tk, 'fin')} /></>}
+                </div>
+              );
+            })}
+            {grab && <div class={grab.pend ? 'voz-grab pend' : 'voz-grab'} style={{ left: `${grab.a * PX}px`, width: `${Math.max(2, grab.b - grab.a) * PX}px` }}>{grab.pend ? 'Sin guardar' : '● Grabando'}</div>}
+            {tomas.length > 0 && !grab && dejado < (r.tomas?.[0] ?? total) - 0.3 && <div class="dejado" style={{ left: `${dejado * PX}px` }} title="Aquí lo dejaste"><span>Aquí lo dejaste</span></div>}
+          </div>}
+          {escenas.length > 0 && <div class="pista-subs">
+            {escenas.map(({ s, a, b }) => (
+              <div class={selR === `subs:${s}` ? 'subs on' : 'subs'} style={{ left: `${a * PX}px`, width: `${(b - a) * PX}px` }}
+                onClick={(e) => { e.stopPropagation(); onSel(null); onSelV(null); onSelR(`subs:${s}`); if (t < a || t >= b) seek(a + 0.01); }}>
+                <span>💬 {SECCIONES.find((z) => z.id === s)?.nombre ?? s}</span>
+              </div>
+            ))}
+          </div>}
         </div>
       </div>
       <div class="cabezal" />

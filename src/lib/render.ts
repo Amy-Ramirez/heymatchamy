@@ -497,16 +497,42 @@ export function grupos(ws: Word[]): Word[][] {
   return out;
 }
 
-/** Tamaño de los subtítulos (veces el normal) y altura de cada sitio. */
-export const TAM_SUBS = { s: 0.75, m: 1, l: 1.3, xl: 1.6 } as const;
+/** Sitio de siempre de los subtítulos (centro de la línea). */
+export const SUBS0 = { x: CX, y: 1120 };
+const TAM_SUBS = { s: 0.75, m: 1, l: 1.3, xl: 1.6 } as const;
 // arriba: por encima de las notas a mano (que empiezan hacia y=390), dentro de la zona segura
-const Y_SUBS = { arriba: 310, centro: 960, abajo: 1120 } as const;
+export const Y_SUBS = { arriba: 310, centro: 960, abajo: 1120 } as const;
 
-function subtitulos(ctx: Ctx, gs: Word[][], t: number, y: number, escala = 1) {
+/** Cómo van los subtítulos en una escena: tamaño, cuánto se han movido y si se quitan. */
+export function estiloSubs(p: Project, sec?: SectionId): { escala: number; pos?: [number, number]; no: boolean } {
+  const e = (sec && p.subsEstilo?.[sec]) || {};
+  const pos: [number, number] | undefined = Array.isArray(e.pos) ? e.pos : e.pos ? [0, Y_SUBS[e.pos] - SUBS0.y] : undefined;
+  return { escala: e.escala ?? (e.tam ? TAM_SUBS[e.tam] : 1), pos, no: !!e.no };
+}
+
+/** La escena en la que cae el instante t. */
+export function escenaEn(segs: Segment[], t: number): SectionId | undefined {
+  return (Object.entries(rangos(segs)) as [SectionId, [number, number]][]).find(([, [a, b]]) => t >= a && t < b)?.[0];
+}
+
+/**
+ * Subtítulos palabra a palabra. Si `fijo` es el tramo de una escena (la que estás editando),
+ * aunque en ese instante no se diga nada se ve la frase más cercana, para poder moverla.
+ */
+function subtitulos(ctx: Ctx, gs: Word[][], t: number, y: number, escala = 1, cx = CX, fijo?: [number, number]) {
+  let elegido = -1;
   for (let gi = 0; gi < gs.length; gi++) {
     const g = gs[gi];
     const fin = Math.min(g[g.length - 1].b + 0.25, gs[gi + 1]?.[0].a ?? 1e9);
-    if (t < g[0].a || t >= fin) continue;
+    if (t >= g[0].a && t < fin) { elegido = gi; break; }
+  }
+  if (elegido < 0 && fijo) {
+    let mejor = 1e9;
+    gs.forEach((g, gi) => { if (g[0].a >= fijo[0] - 0.05 && g[0].a < fijo[1]) { const d = Math.abs(g[0].a - t); if (d < mejor) { mejor = d; elegido = gi; } } });
+  }
+  for (let gi = Math.max(0, elegido); gi <= elegido; gi++) {
+    const g = gs[gi];
+    const fin = Math.min(g[g.length - 1].b + 0.25, gs[gi + 1]?.[0].a ?? 1e9);
     const act = g.findIndex((w, k) => t >= w.a && t < (g[k + 1]?.a ?? fin));
     ctx.save();
     ctx.textBaseline = 'middle'; ctx.textAlign = 'left'; ctx.lineJoin = 'round';
@@ -514,7 +540,9 @@ function subtitulos(ctx: Ctx, gs: Word[][], t: number, y: number, escala = 1) {
     const pal = g.map((w) => w.w.toUpperCase());
     const medir = () => { ctx.font = f(px); return pal.reduce((s, w) => s + ctx.measureText(w + ' ').width, 0); };
     while (medir() > ZS.x1 - ZS.x0 && px > 40) px -= 4;
-    let x = CX - medir() / 2;
+    const ancho = medir();
+    let x = cx - ancho / 2;
+    apuntar(ctx, x, y - px * 0.62, x + ancho, y + px * 0.62);
     pal.forEach((w, k) => {
       const activa = k === act;
       ctx.font = f(activa ? px * 1.1 : px);
@@ -554,12 +582,15 @@ export function dibujarCapas(ctx: Ctx, p: Project, t: number, gs: Word[][], comp
   }
   if (enTomas) return;
   if (!p.subsOn || !gs.length) return;
-  // el estilo que has elegido para esta parte (tamaño y sitio)
+  // el estilo que has elegido para esta escena (tamaño y sitio)
   const sec = (Object.entries(r) as [SectionId, [number, number]][]).find(([, [a, b]]) => t >= a && t < b)?.[0];
-  const e = (sec && p.subsEstilo?.[sec]) || {};
+  const e = estiloSubs(p, sec);
   if (e.no) return;
-  // con el nombre del sitio abajo, los subtítulos suben para no pisarlo (si no has elegido tú dónde van)
-  subtitulos(ctx, gs, t, e.pos ? Y_SUBS[e.pos] : conLugar ? 820 : Y_SUBS.abajo, TAM_SUBS[e.tam ?? 'm']);
+  // con el nombre del sitio abajo, los subtítulos suben para no pisarlo (si no los has movido tú)
+  const [dx, dy] = e.pos ?? [0, conLugar ? 820 - SUBS0.y : 0];
+  const id = sec ? `subs:${sec}` : '';
+  apuntando = id ? { m, id } : null;
+  try { subtitulos(ctx, gs, t, SUBS0.y + dy, e.escala, SUBS0.x + dx, completo === id && sec ? r[sec] : undefined); } finally { apuntando = null; }
 }
 
 // ------------------------------------------------------------------ portada

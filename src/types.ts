@@ -158,7 +158,15 @@ export interface TomaVoz {
 }
 
 /** Cómo salen los subtítulos en una parte del vídeo (lo eliges tú en cada escena). */
-export interface EstiloSubs { tam?: 's' | 'm' | 'l' | 'xl'; pos?: 'arriba' | 'centro' | 'abajo'; no?: boolean }
+export interface EstiloSubs {
+  /** tamaño (1 = normal) */
+  escala?: number;
+  /** cuánto se ha movido desde su sitio, en píxeles del vídeo (las palabras sueltas son de la versión anterior) */
+  pos?: [number, number] | 'arriba' | 'centro' | 'abajo';
+  tam?: 's' | 'm' | 'l' | 'xl';
+  /** sin subtítulos en esta escena */
+  no?: boolean;
+}
 
 /** Una parte regrabada aparte. */
 export interface ParteVoz { offset: number; dur: number; dicho: Word[]; /** subtítulos del guion a tu ritmo (aún sin escuchar tus palabras exactas) */ aprox?: boolean }
