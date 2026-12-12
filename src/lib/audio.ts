@@ -6,6 +6,7 @@ import { generarMusica } from './musica';
 import { cargarIntro, clic, ding } from './intro';
 import { CLICS_INTRO, INTRO, tiemposLugar } from './serie';
 import { rangoRotulo, rotulosDe } from './rotulos';
+import { cubiertos, palabrasVoz } from './voz';
 
 export const MUSICA0: Musica = { on: true, estilo: 'lofi', semilla: 1, vol: 1 };
 
@@ -55,7 +56,7 @@ export function inicioVoz(buf: AudioBuffer): number {
 
 export async function mezclar(
   p: Project, blobs: Map<string, Blob>, voz: AudioBuffer | null, propia: AudioBuffer | null = null,
-  partes: Map<string, AudioBuffer> = new Map(),
+  partes: Map<string, AudioBuffer> = new Map(), tomas: Map<string, AudioBuffer> = new Map(),
 ): Promise<AudioBuffer> {
   const total = duracionTotal(p.segments);
   // un vídeo que ya editaste tú suena tal cual: sin intro, sin música ni pitido añadidos
@@ -132,21 +133,36 @@ export async function mezclar(
     hp.connect(comp).connect(g).connect(salida);
     return hp;
   };
+  // un trozo de voz en su sitio (con fundidos cortos para que no haya clics)
+  const sonar = (entrada: AudioNode, b: AudioBuffer, en: number, desde: number, dur: number) => {
+    if (dur <= 0.05) return;
+    const n = off.createBufferSource();
+    n.buffer = b;
+    const g = off.createGain();
+    g.gain.setValueAtTime(0, en);
+    g.gain.linearRampToValueAtTime(1, en + 0.015);
+    g.gain.setValueAtTime(1, en + Math.max(0.02, dur - 0.06));
+    g.gain.linearRampToValueAtTime(0, en + dur);
+    n.connect(g).connect(entrada);
+    n.start(en, desde, dur);
+  };
+  // lo que grabas tú encima del vídeo manda: ahí no suena la voz que lee el guion
+  const cub = cubiertos(p);
+  const libre = (a: number, b: number): [number, number][] => {
+    let r: [number, number][] = [[a, b]];
+    for (const [x, y] of cub) {
+      r = r.flatMap(([u, v]): [number, number][] => (y <= u || x >= v ? [[u, v]] : [[u, Math.min(v, x)], [Math.max(u, y), v]]));
+      r = r.filter(([m, n]) => n - m > 0.05);
+    }
+    return r;
+  };
   if (p.vozMapa?.length) {
     // a trozos: cada parte del vídeo con su trozo de voz (de la grabación entera o de la parte regrabada)
     const entrada = cadenaVoz();
     for (const tr of p.vozMapa) {
       const b = tr.src === 'voz' ? voz : tr.src === 'parte' ? partes.get(tr.sec) : null;
-      if (!b || tr.dur <= 0.05) continue;
-      const n = off.createBufferSource();
-      n.buffer = b;
-      const g = off.createGain();
-      g.gain.setValueAtTime(0, tr.en);
-      g.gain.linearRampToValueAtTime(1, tr.en + 0.015);
-      g.gain.setValueAtTime(1, tr.en + Math.max(0.02, tr.dur - 0.06));
-      g.gain.linearRampToValueAtTime(0, tr.en + tr.dur);
-      n.connect(g).connect(entrada);
-      n.start(tr.en, tr.desde, tr.dur);
+      if (!b) continue;
+      for (const [a, z] of libre(tr.en, tr.en + (tr.voz ?? tr.dur))) sonar(entrada, b, a, tr.desde + (a - tr.en), z - a);
     }
   } else if (voz && p.voz) {
     const n = off.createBufferSource();
@@ -155,6 +171,10 @@ export async function mezclar(
     // tu voz en off empieza justo después de la intro
     const finVoz = r0.tomas ? r0.tomas[0] : total;
     n.start(introFin, p.voz.offset, Math.max(0, finVoz - introFin));
+  }
+  if (p.tomas?.length) {
+    const entrada = cadenaVoz();
+    for (const t of p.tomas) { const b = tomas.get(t.archivo); if (b) sonar(entrada, b, t.en, t.desde, Math.min(t.dur, b.duration - t.desde)); }
   }
 
   const r = rangos(p.segments);
@@ -168,7 +188,8 @@ export async function mezclar(
     n.buffer = buf;
     n.loop = buf.duration < finMus;
     const g = off.createGain();
-    const hayVoz = !!((voz || partes.size) && p.palabras.length);
+    const dichas = palabrasVoz(p);
+    const hayVoz = dichas.length > 0;
     const alto = (hayVoz ? 0.2 : 0.3) * m.vol, bajo = 0.09 * m.vol;
     // la música entra después de la intro (la intro suena tal cual, como en el Día 1)
     g.gain.setValueAtTime(0, 0);
@@ -177,7 +198,7 @@ export async function mezclar(
     if (hayVoz) {
       // tramos con voz (uniendo pausas cortas)
       const tramos: [number, number][] = [];
-      for (const w of p.palabras) {
+      for (const w of dichas) {
         const a = Math.max(introFin + 0.4, w.a - 0.12), b = w.b + 0.3;
         const u = tramos[tramos.length - 1];
         if (u && a <= u[1] + 0.35) u[1] = Math.max(u[1], b); else tramos.push([a, b]);

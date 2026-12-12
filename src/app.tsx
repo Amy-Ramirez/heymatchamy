@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import type { Cat, Info, Project, Segment, SectionId } from './types';
+import type { Cat, Info, Project, Segment, SectionId, TomaVoz } from './types';
 import { SECCIONES } from './types';
 import { guardarProyecto, cargarProyecto, listarProyectos, borrarProyecto, guardarArchivo, cargarArchivo, actualizarProyecto, borrarArchivo } from './lib/db';
 import { anadirVideos, arrancar, esperarFin, pantallaEncendida, recuperar, suscribir, type Estado } from './lib/trabajo';
@@ -7,23 +7,25 @@ import { ajustes, guardarAjustes, type Ajustes } from './lib/ajustes';
 import { ESTILOS } from './lib/musica';
 import { montar, candidatasTomas, segTomas, uid, rangos, duracionTotal, mejoresVentanas, PLANTILLA_V } from './lib/autoedit';
 import { guionPorDefecto, textoPublicacion, ORDEN_VOZ, type Red } from './lib/guion';
-import { aplicarVoz, ajustarAlGuion, guionAlRitmo, hayVoz } from './lib/voz';
+import { aplicarVoz, ajustarAlGuion, corregirPalabra, hayVoz, migrarVoz, palabrasVoz, ponerToma, vozGuion } from './lib/voz';
+import { volverAlPrincipio, restaurarParte } from './lib/restaurar';
+import { borrarVoz, comprobarClave, configVoz, crearVoz, guardarConfigVoz, hablar, textoGuion, TEXTO_MUESTRA, vozLista, type ConfigVoz } from './lib/eleven';
 import { aprenderDe, dichoAntes, frasesTuyas, olvidar, prefMusica, prefSubs, resumenAprendido } from './lib/aprender';
 import { corregirSubs, prepararEditado, recortarSubs } from './lib/editado';
 import { escucharNota } from './lib/nota';
 import { bandera, ciudadDe, conMoneda, diaDe, notaNum } from './lib/serie';
 import { extraerIntro, hayIntro, quitarIntro, cargarIntro } from './lib/intro';
 import { Player } from './lib/player';
-import { Pistas, EditarPlano, EditarRotulo, nuevoTexto, conRotulos, type Cambiar } from './pistas';
+import { Pistas, EditarPlano, EditarRotulo, nuevoTexto, conRotulos, quitarVideo, type Cambiar } from './pistas';
 import { rotulosDe, normalizar, rotulosPorDefecto } from './lib/rotulos';
 import { aplicarSugerencia, sugerir } from './lib/sugerencias';
-import { mezclar, decodificar, inicioVoz, a16k, MUSICA0 } from './lib/audio';
+import { mezclar, decodificar, a16k, MUSICA0 } from './lib/audio';
 import { revisarCierre, transcribir } from './lib/ai';
 import { abrir, audioMono } from './lib/media';
 import { exportar } from './lib/export';
 import { W, H, recuadrosDe, CENTRO_ROTULO, dibujarPortada } from './lib/render';
 
-type Pantalla = { k: 'inicio' } | { k: 'nuevo'; id?: string } | { k: 'montando'; id: string } | { k: 'editor'; id: string } | { k: 'ajustes' }
+type Pantalla = { k: 'inicio' } | { k: 'nuevo'; id?: string } | { k: 'montando'; id: string } | { k: 'editor'; id: string } | { k: 'ajustes'; vuelta?: string }
   | { k: 'editado' } | { k: 'preparando'; id: string };
 
 const INFO0 = (n: number): Info => ({
@@ -47,10 +49,10 @@ export function App() {
     nuevo={() => setPant({ k: 'nuevo' })} editado={() => setPant({ k: 'editado' })} ajustes={() => setPant({ k: 'ajustes' })} />;
   if (pant.k === 'editado') return <NuevoEditado volver={() => setPant({ k: 'inicio' })} preparar={(id) => setPant({ k: 'preparando', id })} />;
   if (pant.k === 'preparando') return <PreparandoEditado id={pant.id} listo={() => setPant({ k: 'editor', id: pant.id })} volver={() => setPant({ k: 'inicio' })} />;
-  if (pant.k === 'ajustes') return <PantAjustes volver={() => setPant({ k: 'inicio' })} />;
+  if (pant.k === 'ajustes') { const v = pant.vuelta; return <PantAjustes volver={() => setPant(v ? { k: 'editor', id: v } : { k: 'inicio' })} />; }
   if (pant.k === 'nuevo') return <Nuevo id={pant.id} volver={() => setPant({ k: 'inicio' })} montar={(id) => setPant({ k: 'montando', id })} />;
   if (pant.k === 'montando') return <Montando id={pant.id} listo={() => setPant({ k: 'editor', id: pant.id })} volver={() => setPant({ k: 'nuevo', id: pant.id })} />;
-  return <Editor id={pant.id} salir={() => setPant({ k: 'inicio' })} />;
+  return <Editor id={pant.id} salir={() => setPant({ k: 'inicio' })} irAjustes={() => setPant({ k: 'ajustes', vuelta: pant.id })} />;
 }
 
 // ====================================================================== INICIO
@@ -156,6 +158,7 @@ function PantAjustes({ volver }: { volver: () => void }) {
         <Campo l="Tu ciudad de siempre" v={a.ciudad} on={(v) => set('ciudad', v)} ph="Madrid" />
         <small class="suave">Si grabas en otra (p. ej. Londres), elígela en cada vídeo: saldrá «En Londres» con su bandera y los precios en libras.</small>
       </div>
+      <VozIA />
       <Aprendido />
       <div class="tarjeta">
         <h3>Hashtags que van siempre</h3>
@@ -163,6 +166,103 @@ function PantAjustes({ volver }: { volver: () => void }) {
         <Campo l="Instagram (máximo 5 en total)" v={a.hashtagsInsta} on={(v) => set('hashtagsInsta', v)} />
         <small class="suave">La app añade sola los de la ciudad y la cafetería.</small>
       </div>
+    </div>
+  );
+}
+
+/** Tu voz con IA (ElevenLabs): la clave y tu muestra de voz, una sola vez. */
+function VozIA() {
+  const [c, setC] = useState<ConfigVoz>(configVoz());
+  const [msg, setMsg] = useState('');
+  const [plan, setPlan] = useState('');
+  const [grab, setGrab] = useState(false);
+  const [seg, setSeg] = useState(0);
+  const [muestra, setMuestra] = useState<{ b: Blob; dur: number; url: string } | null>(null);
+  const [ocupado, setOcupado] = useState(false);
+  const rec = useRef<MediaRecorder | null>(null);
+  const guardar = (n: ConfigVoz) => { setC(n); guardarConfigVoz(n); };
+  async function comprobar() {
+    setPlan('Comprobando…');
+    try {
+      const r = await comprobarClave();
+      setPlan(r ? `✅ La clave vale. Plan ${r.plan || '—'}: has usado ${r.usados.toLocaleString('es')} de ${r.limite.toLocaleString('es')} caracteres este mes.` : '✅ La clave vale.');
+    } catch (e) { setPlan('⚠️ ' + (e as Error).message); }
+  }
+  async function grabar() {
+    if (grab) { rec.current?.stop(); return; }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: true } });
+      const tipo = MediaRecorder.isTypeSupported('audio/mp4') ? 'audio/mp4' : 'audio/webm';
+      const m = new MediaRecorder(stream, { mimeType: tipo });
+      const trozos: Blob[] = [];
+      const t0 = performance.now();
+      const iv = window.setInterval(() => setSeg((performance.now() - t0) / 1000), 250);
+      m.ondataavailable = (e) => trozos.push(e.data);
+      m.onstop = async () => {
+        clearInterval(iv); stream.getTracks().forEach((x) => x.stop()); setGrab(false);
+        const b = new Blob(trozos, { type: tipo });
+        const dur = (await decodificar(b).catch(() => null))?.duration ?? 0;
+        if (muestra) URL.revokeObjectURL(muestra.url);
+        setMuestra({ b, dur, url: URL.createObjectURL(b) });
+      };
+      rec.current = m; m.start(); setGrab(true); setSeg(0); setMsg('');
+    } catch (e) { setMsg('No puedo usar el micrófono: ' + (e as Error).message); }
+  }
+  async function crear() {
+    if (!muestra) return;
+    setOcupado(true); setMsg('Creando tu voz en ElevenLabs…');
+    try {
+      if (c.voz) await borrarVoz(c.voz).catch(() => {});
+      const voz = await crearVoz(muestra.b);
+      guardar({ ...c, voz });
+      setMsg('✅ ¡Tu voz está lista! Dale a «Probar» para oírla. En cada vídeo: Voz › ✨ Crear voz.');
+      setMuestra(null);
+    } catch (e) { setMsg('No he podido crear tu voz: ' + (e as Error).message); }
+    setOcupado(false);
+  }
+  async function probar() {
+    setOcupado(true); setMsg('Preparando una prueba…');
+    try {
+      const { audio } = await hablar('Hoy hemos venido a probar un matcha que me han recomendado muchísimo. ¿Os cuento qué tal estaba?');
+      const a = new Audio(URL.createObjectURL(audio));
+      await a.play();
+      setMsg('🔊 Así suena tu voz.');
+    } catch (e) { setMsg('No he podido probarla: ' + (e as Error).message); }
+    setOcupado(false);
+  }
+  return (
+    <div class="tarjeta voz-ia">
+      <h3>🗣 Tu voz con IA (ElevenLabs)</h3>
+      <p class="suave">Para que la app lea el guion de cada vídeo con tu voz, sin grabar. Se hace una vez:</p>
+      <ol class="pasos-voz">
+        <li>Crea una cuenta en <a href="https://elevenlabs.io" target="_blank" rel="noopener">elevenlabs.io</a> y elige el plan <b>Starter</b> (el gratis no copia voces).</li>
+        <li>Allí: <b>Developers › API Keys › Create key</b> (con todos los permisos) y cópiala.</li>
+        <li>Pégala aquí abajo.</li>
+        <li>Graba un minuto leyendo el texto, con tu tono de los vídeos.</li>
+      </ol>
+      <label class="campo"><span>Tu clave de ElevenLabs</span>
+        <input type="password" autocomplete="off" value={c.clave ?? ''} placeholder="sk_…" onInput={(e) => { guardar({ ...c, clave: (e.target as HTMLInputElement).value.trim() }); setPlan(''); }} /></label>
+      <small class="suave">Se guarda solo en este móvil. Tu voz y el guion solo van a ElevenLabs.</small>
+      {c.clave && <button class="btn sec" onClick={comprobar}>Comprobar la clave</button>}
+      {plan && <p class="estado">{plan}</p>}
+      {c.clave && <>
+        <h4>{c.voz ? '✅ Tu voz está creada' : '🎙 Tu muestra de voz'}</h4>
+        {c.voz && <div class="fila">
+          <button class="btn sec" disabled={ocupado} onClick={probar}>▶ Probar</button>
+          <button class="btn sec" disabled={ocupado} onClick={async () => { if (!confirm('¿Borro tu voz de ElevenLabs?')) return; setOcupado(true); try { await borrarVoz(c.voz!); guardar({ ...c, voz: undefined }); setMsg('Borrada.'); } catch (e) { setMsg((e as Error).message); } setOcupado(false); }}>🗑 Borrar mi voz</button>
+        </div>}
+        {(!c.voz || muestra || grab) ? <>
+          <p class="suave">Lee esto en voz alta, tranquila y con tu tono de siempre, en un sitio sin ruido (mínimo 30 segundos; mejor un minuto):</p>
+          <blockquote class="muestra">{TEXTO_MUESTRA}</blockquote>
+        </> : <small class="suave">¿No se parece? Graba otra muestra (más larga y sin ruido) y la cambio:</small>}
+        <button class={grab ? 'btn grande rec' : 'btn sec'} disabled={ocupado} onClick={grabar}>{grab ? `■ Parar (${Math.floor(seg)} s)` : muestra ? '🎙 Grabar otra vez' : c.voz ? '🎙 Grabar otra muestra' : '🎙 Grabar mi muestra'}</button>
+        {muestra && !grab && <>
+          <audio controls src={muestra.url} />
+          {muestra.dur < 30 ? <p class="aviso">Es muy corta ({Math.round(muestra.dur)} s): lee el texto entero (mínimo 30 s).</p>
+            : <button class="btn grande" disabled={ocupado} onClick={crear}>✨ {c.voz ? 'Cambiar mi voz' : 'Crear mi voz'} con esta grabación</button>}
+        </>}
+      </>}
+      {msg && <p class="estado">{msg}</p>}
     </div>
   );
 }
@@ -589,7 +689,7 @@ function PreparandoEditado({ id, listo, volver }: { id: string; listo: () => voi
 // ====================================================================== EDITOR
 type Tab = 'planos' | 'voz' | 'publicar' | 'textos' | 'musica';
 
-function Editor({ id, salir }: { id: string; salir: () => void }) {
+function Editor({ id, salir, irAjustes }: { id: string; salir: () => void; irAjustes: () => void }) {
   const [p, setP] = useState<Project | null>(null);
   const [blobs, setBlobs] = useState<Map<string, Blob>>(new Map());
   const [tab, setTab] = useState<Tab>('planos');
@@ -607,6 +707,7 @@ function Editor({ id, salir }: { id: string; salir: () => void }) {
   const voz = useRef<AudioBuffer | null>(null);
   const propia = useRef<AudioBuffer | null>(null);
   const partes = useRef<Map<string, AudioBuffer>>(new Map());
+  const tomas = useRef<Map<string, AudioBuffer>>(new Map());
 
   useEffect(() => {
     (async () => {
@@ -630,6 +731,15 @@ function Editor({ id, salir }: { id: string; salir: () => void }) {
           q.rotulos!.push({ ...JSON.parse(JSON.stringify(c)), id: 'auto-carta2', tipo: 'carta2', pos: undefined, escala: undefined });
         })) ?? pr;
       }
+      // voz grabada con la versión anterior (encogía el vídeo a tu voz): pasa a ser grabaciones encima del vídeo, donde sonaban
+      if (pr.modo !== 'editado' && ((pr.voz && !pr.voz.ia) || Object.keys(pr.partes ?? {}).length)) {
+        const q = JSON.parse(JSON.stringify(pr)) as Project;
+        const copias = migrarVoz(q, uid);
+        for (const c of copias) { const b = await cargarArchivo(`${pr.id}/${c.de}`); if (b) await guardarArchivo(`${pr.id}/${c.a}`, b); }
+        await guardarProyecto(q);
+        for (const c of copias) await borrarArchivo(`${pr.id}/${c.de}`).catch(() => {});
+        pr = q;
+      }
       const m = new Map<string, Blob>();
       for (const c of pr.clips) { const b = await cargarArchivo(`${pr.id}/${c.id}`); if (b) m.set(c.id, b); }
       for (const sec of Object.keys(pr.partes ?? {})) {
@@ -639,17 +749,10 @@ function Editor({ id, salir }: { id: string; salir: () => void }) {
       }
       const vb = await cargarArchivo(`${pr.id}/voz`);
       if (vb && pr.voz) voz.current = await decodificar(vb).catch(() => null);
-      // voz grabada sin subtítulos (p. ej. el iPhone cerró la app al escucharla): el guion a tu ritmo, al momento
-      const sinSubs = (pr.voz && !pr.dicho?.length && voz.current) || Object.entries(pr.partes ?? {}).some(([sec, x]) => !x?.dicho.length && partes.current.has(sec));
-      if (sinSubs) {
-        pr = (await actualizarProyecto(id, (q) => {
-          if (q.voz && !q.dicho?.length && voz.current) { q.dicho = guionAlRitmo(q, voz.current, ORDEN_VOZ, q.voz.offset); q.dichoAprox = true; }
-          for (const [sec, x] of Object.entries(q.partes ?? {}) as [SectionId, NonNullable<Project['partes']>[SectionId]][]) {
-            const b = partes.current.get(sec);
-            if (x && !x.dicho.length && b) { x.dicho = guionAlRitmo(q, b, [sec], x.offset); x.aprox = true; }
-          }
-          aplicarVoz(q);
-        })) ?? pr;
+      for (const a of new Set((pr.tomas ?? []).map((x) => x.archivo))) {
+        const b = await cargarArchivo(`${pr.id}/${a}`);
+        const buf = b && await decodificar(b).catch(() => null);
+        if (buf) tomas.current.set(a, buf);
       }
       const mb = pr.musica?.propia ? await cargarArchivo(`${pr.id}/musica`) : undefined;
       if (mb) propia.current = await decodificar(mb).catch(() => null);
@@ -737,7 +840,7 @@ function Editor({ id, salir }: { id: string; salir: () => void }) {
     if (playing) { x.pause(); setPlaying(false); return; }
     if (!x.mezcla) {
       setOcupado('Preparando el sonido…');
-      try { x.setMezcla(await mezclar(p!, blobs, voz.current, propia.current, partes.current)); } catch (e) { console.warn(e); }
+      try { x.setMezcla(await mezclar(p!, blobs, voz.current, propia.current, partes.current, tomas.current)); } catch (e) { console.warn(e); }
       setOcupado('');
     }
     x.play(); setPlaying(true);
@@ -802,14 +905,14 @@ function Editor({ id, salir }: { id: string; salir: () => void }) {
               ? <button class="siguiente" onClick={() => irA('publicar')}>✅ Vídeo montado y con tu voz. <b>Siguiente: descargarlo →</b></button>
               : <button class="siguiente" onClick={() => irA('voz')}>✅ Ya está terminado: con música y el guion en subtítulos. Míralo con ▶. Si quieres que se oiga tu voz, <b>siguiente: grábala →</b></button>
         )}
-        {!segSel && !rotSel && tab === 'voz' && !editado && hayVoz(p) && p.palabras.length > 0 && <button class="siguiente" onClick={() => irA('publicar')}>✅ Voz y subtítulos listos. <b>Siguiente: descargar →</b></button>}
+        {!segSel && !rotSel && tab === 'voz' && !editado && hayVoz(p) && palabrasVoz(p).length > 0 && <button class="siguiente" onClick={() => irA('publicar')}>✅ Voz y subtítulos listos. <b>Siguiente: descargar →</b></button>}
         {!segSel && !rotSel && <>
         {tab === 'planos' && <PanelPlanos p={p} cambiar={cambiar} recargar={recargar} setOcupado={setOcupado} anadirTexto={() => { let id = ''; cambiar((q) => { id = nuevoTexto(q, t); }); setTimeout(() => setSelR(id)); }} />}
         {tab === 'textos' && <PanelTextos p={p} cambiar={cambiar} anadirTexto={() => { let id = ''; cambiar((q) => { id = nuevoTexto(q, t); }); setTimeout(() => setSelR(id)); }} />}
         {tab === 'voz' && (editado ? <PanelSubsEditado p={p} cambiar={cambiar} blobs={blobs} player={pl} />
-          : <PanelVoz p={p} cambiar={cambiar} vozRef={voz} partesRef={partes} player={pl} setOcupado={setOcupado} />)}
+          : <PanelVoz p={p} cambiar={cambiar} vozRef={voz} tomasRef={tomas} player={pl} t={t} verVideo={() => setAltoVisor(altoNormal())} irAjustes={irAjustes} />)}
         {tab === 'musica' && <PanelMusica p={p} cambiar={cambiar} propia={propia} />}
-        {tab === 'publicar' && <PanelPublicar p={p} blobs={blobs} voz={voz.current} propia={propia.current} partes={partes.current} cambiar={cambiar} />}
+        {tab === 'publicar' && <PanelPublicar p={p} blobs={blobs} voz={voz.current} propia={propia.current} partes={partes.current} tomas={tomas.current} cambiar={cambiar} />}
         </>}
       </div>
     </div>
@@ -866,7 +969,21 @@ function PanelPlanos({ p, cambiar, recargar, setOcupado, anadirTexto }: { p: Pro
             : <p class="suave">Toca un clip en la línea de tiempo para alargarlo, acortarlo, quitarlo, cambiar su volumen o su efecto. Desliza la línea para moverte por el vídeo.</p>}
           <button class="btn sec" onClick={anadirTexto}>➕ Añadir texto aquí</button>
           {p.modo !== 'editado' && <>
-          <button class="btn sec" onClick={() => cambiar((q) => { q.segments = montar(q); q.rotulos = undefined; q.rotulosEditados = false; aplicarVoz(q); })}>🔀 Rehacer el montaje automático</button>
+          <div class="tarjeta volver">
+            <b>↺ Volver a como estaba</b>
+            <p class="suave">Como lo montó la app al principio, sin los planos ni los vídeos que has quitado. Una parte sola (el resto no cambia) o todo el vídeo:</p>
+            <div class="chips">{SECCIONES.filter((s) => s.id !== 'tomas' && (r[s.id] || p.seccionesMontaje?.includes(s.id))).map((s) => (
+              <button class="chip" onClick={() => { if (confirm(`¿Vuelvo a dejar «${s.nombre}» como al principio? El resto del vídeo no cambia.`)) cambiar((q) => { if (!restaurarParte(q, s.id)) alert(`No hay planos buenos para «${s.nombre}» en tus vídeos.`); }); }}><i style={{ background: s.color }} />↺ {s.nombre}</button>
+            ))}</div>
+            <button class="btn sec" onClick={() => { if (confirm('¿Vuelvo a dejar todo el vídeo como al principio? Se deshacen los cambios en los planos y los textos (tu voz se queda).')) cambiar((q) => { volverAlPrincipio(q); }); }}>↺ Todo el vídeo como al principio</button>
+          </div>
+          <details class="tus-videos">
+            <summary>🎞 Tus vídeos ({p.clips.filter((c) => !c.fuera).length}): quita los que no son de este sitio</summary>
+            <div class="galeria quitar">{p.clips.filter((c) => !c.fuera).map((c) => (
+              <span><img src={c.thumb} /><button class="mini" title="Quitar este vídeo" onClick={() => { if (confirm('¿Quito este vídeo? Sus planos salen del montaje y no vuelve a salir.')) cambiar((q) => { quitarVideo(q, c.id); }); }}>✕</button></span>
+            ))}</div>
+            {p.clips.some((c) => c.fuera) && <button class="btn sec" onClick={() => cambiar((q) => { for (const c of q.clips) c.fuera = undefined; q.descartes = undefined; })}>Recuperar los vídeos y planos que quité</button>}
+          </details>
           {!p.graciosa && <button class="btn sec" disabled={p.tomasCands.length < 2} onClick={() => cambiar((q) => {
             q.tomasIdx = (q.tomasIdx + 1) % q.tomasCands.length;
             q.segments = q.segments.filter((s) => s.section !== 'tomas');
@@ -900,6 +1017,7 @@ function PanelPlanos({ p, cambiar, recargar, setOcupado, anadirTexto }: { p: Pro
 function PanelTextos({ p, cambiar, anadirTexto }: { p: Project; cambiar: Cambiar; anadirTexto: () => void }) {
   const set = (k: keyof Info, v: any) => cambiar((q) => { (q.info as any)[k] = v; });
   const editado = p.modo === 'editado';
+  const subs = editado ? p.palabras : palabrasVoz(p);
   return (
     <div>
       <p class="suave">Toca un texto en el vídeo para moverlo, o en la pista de textos para elegir cuándo sale. Aquí cambias lo que dicen.</p>
@@ -923,9 +1041,9 @@ function PanelTextos({ p, cambiar, anadirTexto }: { p: Project; cambiar: Cambiar
       <div class="chips">
         <button class={p.subsOn ? 'chip on' : 'chip'} onClick={() => cambiar((q) => { q.subsOn = !q.subsOn; })}>Subtítulos {p.subsOn ? 'sí' : 'no'}</button>
       </div>
-      {p.palabras.length > 0 && <>
-        <h4>Subtítulos (toca una palabra para corregirla)</h4>
-        <div class="subs">{p.palabras.map((w, i) => <span onClick={() => { const n = prompt('Corregir palabra', w.w); if (n !== null) cambiar((q) => { if (n.trim()) q.palabras[i].w = n.trim(); else q.palabras.splice(i, 1); }); }}>{w.w} </span>)}</div>
+      {subs.length > 0 && <>
+        <h4>Subtítulos de tu voz (toca una palabra para corregirla)</h4>
+        <div class="subs">{subs.map((w) => <span onClick={() => { const n = prompt('Corregir palabra (vacío para quitarla)', w.w); if (n !== null) cambiar((q) => { corregirPalabra(q, w, n); }); }}>{w.w} </span>)}</div>
       </>}
     </div>
   );
@@ -934,162 +1052,221 @@ function PanelTextos({ p, cambiar, anadirTexto }: { p: Project; cambiar: Cambiar
 // ------------------------------------------------------------------ Voz
 const nombreSec = (s: SectionId) => SECCIONES.find((x) => x.id === s)?.nombre ?? s;
 
-function PanelVoz({ p, cambiar, vozRef, partesRef, player, setOcupado }: {
-  p: Project; cambiar: Cambiar; vozRef: { current: AudioBuffer | null };
-  partesRef: { current: Map<string, AudioBuffer> }; player: { current: Player | null }; setOcupado: (s: string) => void;
+const mmss = (x: number) => `${Math.floor(Math.max(0, x) / 60)}:${String(Math.floor(Math.max(0, x) % 60)).padStart(2, '0')}`;
+
+function PanelVoz({ p, cambiar, vozRef, tomasRef, player, t, verVideo, irAjustes }: {
+  p: Project; cambiar: Cambiar; vozRef: { current: AudioBuffer | null }; tomasRef: { current: Map<string, AudioBuffer> };
+  player: { current: Player | null }; t: number; verVideo: () => void; irAjustes: () => void;
 }) {
-  const [grabando, setGrabando] = useState<SectionId | 'todo' | null>(null);
+  const [grabando, setGrabando] = useState(false);
+  const [seg, setSeg] = useState(0);
   const [estado, setEstado] = useState('');
   const [escuchando, setEscuchando] = useState(false);
-  // si el iPhone cerró la app la última vez mientras escuchaba tu voz, se avisa (y ya se usa el modo ligero)
+  const [creando, setCreando] = useState('');
+  // si el iPhone cerró la app la última vez mientras escuchaba tu voz: se avisa, se usa el modo ligero y no se reintenta solo
   const [cerro] = useState(() => revisarCierre());
   const rec = useRef<MediaRecorder | null>(null);
-  const trozos = useRef<Blob[]>([]);
+  const grabandoRef = useRef(false);
+  const pAct = useRef(p); pAct.current = p;
+  const cola = useRef<string[]>([]);
+  const trabajando = useRef(false);
   const r = rangos(p.segments);
   const secs = ORDEN_VOZ.filter((s) => r[s]);
-  const NO_EXACTOS = 'Se quedan los subtítulos del guion al ritmo de tu voz. Si una palabra no cuadra, tócala en «Textos» para cambiarla.';
+  const total = duracionTotal(p.segments);
+  const inicioVozT = r.gancho?.[1] ?? 0;          // la intro ya lleva tu audio del Día 1
+  const limite = r.tomas?.[0] ?? total;            // y la parte graciosa, su propio sonido
+  const tomas = p.tomas ?? [];
+  const desdeAhora = (x: number) => (x < inicioVozT - 0.01 || x >= limite - 0.5 ? inicioVozT : x);
+  const cfg = configVoz();
+  const texto = textoGuion(secs.map((s) => p.guion[s] ?? ''));
+  const guionCambiado = !!p.voz?.ia && !!p.voz.texto && p.voz.texto !== texto;
 
-  async function procesar(blob: Blob) {
-    setEstado('Guardando tu voz…');
-    await guardarArchivo(`${p.id}/voz`, blob);
-    const buf = await decodificar(blob);
-    vozRef.current = buf;
-    const off = inicioVoz(buf);
-    // al momento: tu voz y los subtítulos del guion a tu ritmo (queda guardado aunque luego el iPhone cierre la app)
-    await cambiar((q) => {
-      q.voz = { offset: off, dur: buf.duration };
-      q.dicho = guionAlRitmo(q, buf, ORDEN_VOZ, off); q.dichoAprox = true;
-      q.palabras = []; q.vozMapa = undefined;
-      aplicarVoz(q);
-    });
-    await subtitular(buf);
+  /** Borra las grabaciones que ya no usa ninguna toma. */
+  function quitarSobrantes(antes: string[], despues: string[]) {
+    for (const a of new Set(antes)) if (!despues.includes(a)) { tomasRef.current.delete(a); borrarArchivo(`${p.id}/${a}`).catch(() => {}); }
   }
 
-  /** Escucha tus palabras exactas y ajusta los subtítulos (lo que más memoria gasta: va aparte). */
-  async function subtitular(buf: AudioBuffer) {
-    setEstado('✅ Tu voz ya está puesta, con subtítulos. Ahora los ajusto a lo que has dicho exactamente…');
-    setEscuchando(true);
-    // suelta los vídeos y el sonido del reproductor para dejar memoria al transcriptor
-    player.current?.dormir();
+  // ---- tu voz con IA leyendo el guion: el vídeo se ajusta a ella
+  async function crearVozIA() {
+    if (!texto) { setCreando('El guion está vacío: escríbelo abajo o cuéntamelo.'); return; }
+    if (tomas.length && !confirm('Se quita lo que has grabado tú, para que tu voz con IA se oiga en todo el vídeo. ¿Sigo?')) return;
+    setCreando('Creando tu voz leyendo el guion… (unos segundos)');
     try {
-      const dicho = await transcribir(a16k(buf), (m) => setEstado(m));
-      if (!dicho.length) throw new Error('no he oído palabras');
-      await cambiar((q) => { q.dicho = dicho; q.dichoAprox = false; aplicarVoz(q); });
-      setEstado('¡Listo! Dale al ▶ para verlo con tu voz y subtítulos.');
-    } catch (e) {
-      setEstado(`No he podido escuchar tus palabras exactas (${(e as Error).message}). ${NO_EXACTOS}`);
-    } finally { setEscuchando(false); }
+      const { audio, palabras } = await hablar(texto);
+      if (!palabras.length) throw new Error('no han llegado los tiempos de las palabras');
+      const buf = await decodificar(audio);
+      await guardarArchivo(`${p.id}/voz`, audio);
+      vozRef.current = buf;
+      let antes: string[] = [];
+      await cambiar((q) => {
+        antes = (q.tomas ?? []).map((x) => x.archivo);
+        q.tomas = undefined; q.partes = undefined; q.sinVoz = undefined;
+        q.voz = { offset: Math.max(0, palabras[0].a - 0.05), dur: buf.duration, ia: true, texto };
+        q.dicho = palabras; q.dichoAprox = false;
+        aplicarVoz(q);
+      });
+      quitarSobrantes(antes, []);
+      setCreando('✅ ¡Hecho! Dale al ▶ para oír tu voz leyendo el guion. Si cambias el guion, vuelve a crearla.');
+    } catch (e) { setCreando('No he podido crear la voz: ' + (e as Error).message); }
   }
 
-  /** Una sola parte, grabada otra vez: sustituye a esa parte de la grabación entera. */
-  async function procesarParte(sec: SectionId, blob: Blob) {
-    setEstado(`Guardando «${nombreSec(sec)}»…`);
-    await guardarArchivo(`${p.id}/voz-${sec}`, blob);
+  // ---- lo que grabas tú encima del vídeo, mientras lo ves
+  async function grabar() {
+    if (grabando) { rec.current?.stop(); return; }
+    const pl = player.current;
+    if (!pl) return;
+    let stream: MediaStream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: true } }); }
+    catch (e) { setEstado('No puedo usar el micrófono: ' + (e as Error).message); return; }
+    const tipo = MediaRecorder.isTypeSupported('audio/mp4') ? 'audio/mp4' : 'audio/webm';
+    const m = new MediaRecorder(stream, { mimeType: tipo });
+    const trozos: Blob[] = [];
+    const desde = desdeAhora(pl.t);
+    let vigila = 0, t0 = 0;
+    m.ondataavailable = (e) => trozos.push(e.data);
+    m.onstart = () => {
+      // el vídeo arranca a la vez que la grabación, sin sonido, para que cuentes lo que ves
+      verVideo();
+      pl.pause(); pl.silenciar = true; pl.seek(desde); pl.play();
+      t0 = performance.now();
+      vigila = window.setInterval(() => {
+        setSeg((performance.now() - t0) / 1000);
+        // se para sola al acabar el vídeo (o al llegar a la parte graciosa), o si paras el vídeo
+        if ((!pl.playing || pl.t >= limite - 0.05) && m.state === 'recording') m.stop();
+      }, 100);
+    };
+    m.onstop = () => {
+      clearInterval(vigila);
+      const dur = Math.min((performance.now() - t0) / 1000, limite - desde);
+      pl.pause(); pl.silenciar = false;
+      stream.getTracks().forEach((x) => x.stop());
+      grabandoRef.current = false; setGrabando(false);
+      pl.seek(Math.min(desde + dur, limite)); // para seguir desde aquí
+      guardarToma(new Blob(trozos, { type: tipo }), desde, dur).catch((e) => setEstado('Error: ' + (e as Error).message));
+    };
+    rec.current = m;
+    grabandoRef.current = true; setGrabando(true); setSeg(0); setEstado('');
+    m.start();
+  }
+
+  async function guardarToma(blob: Blob, en: number, durVideo: number) {
+    setEstado('Guardando lo que has grabado…');
     const buf = await decodificar(blob);
-    partesRef.current.set(sec, buf);
-    const off = inicioVoz(buf);
+    if (buf.duration < 0.4 || durVideo < 0.3) { setEstado('Muy corto: no lo guardo.'); return; }
+    const id = uid(), archivo = 'toma-' + id;
+    await guardarArchivo(`${p.id}/${archivo}`, blob);
+    tomasRef.current.set(archivo, buf);
+    const dur = +Math.max(0.3, Math.min(buf.duration, durVideo + 0.2, limite - en)).toFixed(3);
+    let antes: string[] = [], despues: string[] = [];
     await cambiar((q) => {
-      q.partes = { ...q.partes, [sec]: { offset: off, dur: buf.duration, dicho: guionAlRitmo(q, buf, [sec], off), aprox: true } };
-      q.sinVoz = (q.sinVoz ?? []).filter((x) => x !== sec);
-      aplicarVoz(q);
+      antes = (q.tomas ?? []).map((x) => x.archivo);
+      q.tomas = ponerToma(q.tomas ?? [], { id, archivo, en: +en.toFixed(3), desde: 0, dur });
+      despues = q.tomas.map((x) => x.archivo);
     });
-    await subtitularParte(sec, buf);
+    quitarSobrantes(antes, despues);
+    setEstado(`✅ Guardado (${mmss(en)} – ${mmss(en + dur)}).${en + dur < limite - 0.5 ? ' Dale otra vez a grabar para seguir desde aquí.' : ''}`);
+    encolar(archivo);
   }
-  async function subtitularParte(sec: SectionId, buf: AudioBuffer) {
-    setEstado(`✅ «${nombreSec(sec)}» ya tiene tu voz y subtítulos. Ahora los ajusto a lo que has dicho…`);
-    setEscuchando(true);
-    player.current?.dormir();
+
+  /** Subtítulos de cada grabación, de una en una (y nunca mientras grabas). */
+  function encolar(archivo: string) { if (!cola.current.includes(archivo)) cola.current.push(archivo); procesarCola(); }
+  async function procesarCola() {
+    if (trabajando.current) return;
+    trabajando.current = true; setEscuchando(true);
     try {
-      const dicho = await transcribir(a16k(buf), (m) => setEstado(m));
-      if (!dicho.length) throw new Error('no he oído palabras');
-      await cambiar((q) => { const pa = q.partes?.[sec]; if (pa) { pa.dicho = dicho; pa.aprox = false; } aplicarVoz(q); });
-      setEstado(`¡Listo! «${nombreSec(sec)}» ya tiene tu voz nueva.`);
-    } catch (e) {
-      setEstado(`No he podido escuchar tus palabras exactas (${(e as Error).message}). ${NO_EXACTOS}`);
-    } finally { setEscuchando(false); }
+      while (cola.current.length) {
+        if (grabandoRef.current) { await new Promise((ok) => setTimeout(ok, 400)); continue; }
+        const archivo = cola.current[0];
+        if (!(pAct.current.tomas ?? []).some((x) => x.archivo === archivo)) { cola.current.shift(); continue; }
+        let buf = tomasRef.current.get(archivo);
+        if (!buf) {
+          const b = await cargarArchivo(`${p.id}/${archivo}`);
+          buf = b ? await decodificar(b).catch(() => undefined) : undefined;
+          if (buf) tomasRef.current.set(archivo, buf);
+        }
+        if (!buf) { cola.current.shift(); continue; }
+        // suelta los vídeos del reproductor para dejar memoria al transcriptor (se recargan solos)
+        if (!grabandoRef.current) player.current?.dormir();
+        try {
+          const dicho = await transcribir(a16k(buf), (msg) => setEstado(msg));
+          await cambiar((q) => { for (const x of q.tomas ?? []) if (x.archivo === archivo) { x.dicho = dicho; x.fallo = undefined; } });
+          setEstado(dicho.length ? '✅ Subtítulos puestos con lo que has dicho.' : 'No he oído palabras en lo que has grabado.');
+        } catch (e) {
+          const msg = (e as Error).message;
+          await cambiar((q) => { for (const x of q.tomas ?? []) if (x.archivo === archivo) x.fallo = msg; });
+          setEstado(`No he podido poner los subtítulos (${msg}). Dale a 🔤 para probar otra vez.`);
+        }
+        cola.current.shift();
+      }
+    } finally { trabajando.current = false; setEscuchando(false); }
   }
-  const aproximadas = (p.voz && p.dichoAprox) || Object.values(p.partes ?? {}).some((x) => x?.aprox);
-  async function ajustarTodo() {
-    if (p.voz && p.dichoAprox) {
-      const buf = vozRef.current;
-      if (!buf) { setEstado('No encuentro la voz guardada: grábala otra vez.'); return; }
-      await subtitular(buf);
-    }
-    for (const [sec, pa] of Object.entries(p.partes ?? {}) as [SectionId, NonNullable<Project['partes']>[SectionId]][]) {
-      const buf = partesRef.current.get(sec);
-      if (pa?.aprox && buf) await subtitularParte(sec, buf);
-    }
+  // al abrir: las grabaciones que se quedaron sin subtítulos
+  useEffect(() => {
+    if (cerro) return;
+    for (const x of p.tomas ?? []) if (!x.dicho && !x.fallo) encolar(x.archivo);
+  }, []);
+
+  async function borrarToma(id: string) {
+    let antes: string[] = [], despues: string[] = [];
+    await cambiar((q) => { antes = (q.tomas ?? []).map((x) => x.archivo); q.tomas = (q.tomas ?? []).filter((x) => x.id !== id); despues = q.tomas.map((x) => x.archivo); });
+    quitarSobrantes(antes, despues);
   }
 
   if (import.meta.env.DEV) {
-    (window as any).__procesarVoz = (b: Blob) => procesar(b);
-    (window as any).__procesarParte = (sec: SectionId, b: Blob) => procesarParte(sec, b);
+    (window as any).__toma = (b: Blob, en: number, dur: number) => guardarToma(b, en, dur);
+    (window as any).__crearVozIA = () => crearVozIA();
   }
 
-  async function grabar(que: SectionId | 'todo') {
-    if (grabando) { rec.current?.stop(); return; }
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: true } });
-    const tipo = MediaRecorder.isTypeSupported('audio/mp4') ? 'audio/mp4' : 'audio/webm';
-    const m = new MediaRecorder(stream, { mimeType: tipo });
-    trozos.current = [];
-    m.ondataavailable = (e) => trozos.current.push(e.data);
-    m.onstop = () => {
-      stream.getTracks().forEach((t) => t.stop());
-      setGrabando(null);
-      player.current?.pause();
-      const b = new Blob(trozos.current, { type: tipo });
-      (que === 'todo' ? procesar(b) : procesarParte(que, b)).catch((e) => setEstado('Error: ' + e.message));
-    };
-    rec.current = m;
-    m.start();
-    setGrabando(que);
-    // el vídeo suena en silencio mientras grabas, para que veas por dónde vas
-    const desde = que === 'todo' ? 0 : r[que]?.[0] ?? 0;
-    if (player.current) { player.current.silenciar = true; player.current.seek(desde); player.current.play(); player.current.silenciar = false; }
-  }
-
-  const quitarParte = (sec: SectionId) => {
-    partesRef.current.delete(sec);
-    borrarArchivo(`${p.id}/voz-${sec}`).catch(() => {});
-    cambiar((q) => { if (q.partes) delete q.partes[sec]; q.sinVoz = (q.sinVoz ?? []).filter((x) => x !== sec); aplicarVoz(q); });
-  };
-
+  const pendientes = tomas.filter((x) => !x.dicho);
+  const vista = (x: TomaVoz) => (x.dicho ?? []).filter((w) => w.a >= x.desde - 0.05 && w.a < x.desde + x.dur).slice(0, 9).map((w) => w.w).join(' ');
   return (
     <div>
-      <button class={grabando === 'todo' ? 'btn grande rec' : 'btn grande'} disabled={!!grabando && grabando !== 'todo'} onClick={() => grabar('todo')}>
-        {grabando === 'todo' ? '■ Parar y guardar' : p.voz ? '🎙 Grabar todo otra vez' : '🎙 Grabar voz'}</button>
-      {cerro && !estado && <p class="aviso">La última vez el iPhone cerró la app mientras escuchaba tu voz (le faltó memoria). Tu voz y los subtítulos del guion se guardaron; para ajustarlos a tus palabras exactas ahora uso un modo más ligero.</p>}
-      {estado && <p class="estado">{estado}</p>}
-      {p.voz && !estado && <p class="estado">✅ Tienes una voz guardada ({Math.round(p.voz.dur)} s){p.palabras.length ? ' con subtítulos' : ''}{p.dichoAprox ? ' (del guion, a tu ritmo)' : ''}.</p>}
-      {!hayVoz(p) && <p class="suave">Sin grabar, el vídeo ya sale terminado con el guion en subtítulos. Si grabas, se oye tu voz y los subtítulos van a tu ritmo.</p>}
-      {aproximadas && !escuchando && !grabando && <button class="btn sec" onClick={() => ajustarTodo().catch((er) => setEstado('Error: ' + er.message))}>🔤 Ajustar los subtítulos a lo que dije exactamente</button>}
-      <Cuentame p={p} cambiar={cambiar} player={player} ocupado={!!grabando || escuchando} />
-      <p class="suave">Empieza directamente por «Hoy hemos venido a…»: el «21 días probando matchas» ya lo pone la app con tu audio del Día 1. Lee con tu tono normal; no hace falta clavarlo, el vídeo se ajusta a tu voz y lo que improvises sale en los subtítulos.</p>
-      <GuionSeguido p={p} cambiar={cambiar} secciones={secs} />
-
-      <h4>🎙 Parte por parte</h4>
-      <p class="suave">¿Una parte no te gusta? Regrábala sola o quítale la voz: el resto se queda igual y el vídeo y los subtítulos se ajustan solos. También puedes grabar todo así, parte a parte.</p>
-      <div class="partes-voz">
-        {secs.map((sec) => {
-          const sin = p.sinVoz?.includes(sec), nueva = !!p.partes?.[sec];
-          const st = sin ? '🔇 sin voz' : nueva ? (p.voz ? '🎙 regrabada' : '🎙 grabada') : p.voz ? 'de tu grabación' : 'sin grabar (sale el guion en subtítulos)';
-          return (
-            <div class="parte-voz">
-              <div class="crece" onClick={() => player.current?.seek((r[sec]?.[0] ?? 0) + 0.01)}>
-                <b>{nombreSec(sec)}</b> <small class="suave">· {st}</small><br /><small>{p.guion[sec] || '—'}</small>
-              </div>
-              <button class={grabando === sec ? 'mini rec' : 'mini'} disabled={!!grabando && grabando !== sec} title="Grabar esta parte" onClick={() => grabar(sec)}>{grabando === sec ? '■' : '🎙'}</button>
-              {(p.voz || nueva) && !sin && <button class="mini" title="Quitar la voz de esta parte" onClick={() => cambiar((q) => { q.sinVoz = [...(q.sinVoz ?? []), sec]; aplicarVoz(q); })}>🔇</button>}
-              {(nueva || sin) && <button class="mini" title="Volver a la grabación entera" onClick={() => quitarParte(sec)}>↺</button>}
-            </div>
-          );
-        })}
+      <div class="tarjeta voz-ia">
+        <b>✨ Tu voz leyendo el guion</b>
+        {!vozLista() ? <>
+          <p class="suave">La app lee el guion con tu voz, sin que grabes nada. Antes tienes que crear tu voz, solo una vez.</p>
+          <button class="btn sec" onClick={irAjustes}>Crear mi voz en Ajustes ›</button>
+        </> : <>
+          <button class="btn grande" disabled={!!creando && creando.startsWith('Creando') || grabando} onClick={crearVozIA}>{p.voz?.ia ? '✨ Volver a crear la voz' : '✨ Crear voz'}</button>
+          {guionCambiado && <p class="aviso">Has cambiado el guion: dale a «Volver a crear la voz» para que lo lea.</p>}
+          {creando ? <p class="estado">{creando}</p> : <small class="suave">Lee el guion de abajo con tu voz y el vídeo se ajusta a ella (gasta unos {texto.length} caracteres de tu plan de ElevenLabs).{tomas.length ? ' Sustituye a lo que hayas grabado tú.' : ''}</small>}
+        </>}
+        {cfg.clave && !cfg.voz && <small class="suave">Tienes la clave puesta, pero falta grabar tu muestra de voz en Ajustes.</small>}
       </div>
-      {hayVoz(p) && <button class="btn peligro" onClick={() => {
-        vozRef.current = null; partesRef.current.clear();
-        for (const sec of Object.keys(p.partes ?? {})) borrarArchivo(`${p.id}/voz-${sec}`).catch(() => {});
-        cambiar((q) => { q.voz = undefined; q.palabras = []; q.dicho = undefined; q.partes = undefined; q.sinVoz = undefined; q.vozMapa = undefined; });
-        setOcupado('');
+
+      <h4>🎙 O grábala tú, mientras ves el vídeo</h4>
+      <p class="suave">Al darle a grabar, el vídeo se reproduce sin sonido para que cuentes lo que vas viendo. Para cuando quieras: la próxima vez sigue desde ahí. Si grabas encima de algo que ya tenías, se cambia por lo nuevo. Los subtítulos salen de lo que dices.</p>
+      <div class="chips desde">{secs.map((s) => <button class="chip" disabled={grabando} onClick={() => player.current?.seek((r[s]?.[0] ?? 0) + 0.01)}>{nombreSec(s)}</button>)}</div>
+      <button class={grabando ? 'btn grande rec' : 'btn grande'} onClick={grabar}>
+        {grabando ? `■ Parar (${mmss(seg)})` : `🎙 ${tomas.length ? 'Seguir grabando' : 'Grabar'} desde ${mmss(desdeAhora(t))}`}</button>
+      {grabando && <p class="estado grabando">● Grabando… cuenta lo que ves. Se para sola al acabar el vídeo.</p>}
+      {!grabando && estado && <p class="estado">{estado}</p>}
+      {cerro && <p class="aviso">La última vez el iPhone cerró la app mientras ponía los subtítulos (le faltó memoria). Lo grabado está guardado; ahora uso un modo más ligero.</p>}
+      {tomas.length > 0 && <div class="partes-voz">{tomas.map((x) => (
+        <div class="parte-voz">
+          <div class="crece" onClick={() => player.current?.seek(x.en + 0.01)}>
+            <b>{mmss(x.en)} – {mmss(x.en + x.dur)}</b> <small class="suave">· {x.dicho ? (x.dicho.length ? 'con subtítulos' : 'sin palabras') : x.fallo ? '⚠️ sin subtítulos' : escuchando ? '⏳ poniendo subtítulos…' : 'sin subtítulos'}</small>
+            {vista(x) && <><br /><small>«{vista(x)}…»</small></>}
+          </div>
+          {!x.dicho && !escuchando && <button class="mini" title="Poner los subtítulos" onClick={async () => { await cambiar((q) => { for (const y of q.tomas ?? []) if (y.archivo === x.archivo) y.fallo = undefined; }); encolar(x.archivo); }}>🔤</button>}
+          <button class="mini" title="Borrar esta grabación" disabled={grabando} onClick={() => borrarToma(x.id)}>🗑</button>
+        </div>
+      ))}</div>}
+      {pendientes.length > 1 && !escuchando && <button class="btn sec" onClick={() => pendientes.forEach((x) => encolar(x.archivo))}>🔤 Poner los subtítulos que faltan</button>}
+
+      <Cuentame p={p} cambiar={cambiar} player={player} ocupado={grabando || escuchando} />
+
+      <h4>📝 El guion</h4>
+      <p class="suave">Es lo que lee tu voz con IA (y lo que sale en subtítulos donde no hay voz). Empieza por «Hoy hemos venido a…»: el «21 días probando matchas» ya lo pone la app con tu audio del Día 1.</p>
+      <GuionSeguido key={(p.notaVoz?.texto ?? '') + (p.info.lugar ?? '')} p={p} cambiar={cambiar} secciones={secs} />
+
+      {hayVoz(p) && <button class="btn peligro" disabled={grabando} onClick={async () => {
+        if (!confirm('¿Quito toda la voz (la de IA y lo que has grabado)?')) return;
+        vozRef.current = null;
+        const antes = (p.tomas ?? []).map((x) => x.archivo);
+        await cambiar((q) => { q.voz = undefined; q.palabras = []; q.dicho = undefined; q.dichoAprox = undefined; q.partes = undefined; q.sinVoz = undefined; q.vozMapa = undefined; q.tomas = undefined; ajustarAlGuion(q); });
+        quitarSobrantes(antes, []);
+        borrarArchivo(`${p.id}/voz`).catch(() => {});
       }}>Quitar toda la voz</button>}
     </div>
   );
@@ -1122,7 +1299,8 @@ function Cuentame({ p, cambiar, player, ocupado }: { p: Project; cambiar: Cambia
         // el guion y los textos, con lo que me has contado
         q.guion = guionPorDefecto(q.info, q.frases);
         if (!q.rotulosEditados) q.rotulos = undefined;
-        if (hayVoz(q)) aplicarVoz(q); else ajustarAlGuion(q);
+        // sin voz de IA: cada parte dura lo que se tarda en leer el guion nuevo (con voz de IA, se vuelve a crear)
+        if (!vozGuion(q)) ajustarAlGuion(q);
       });
       setEst('');
     } catch (e) { setEst('No he podido escuchar tu nota: ' + (e as Error).message); }
@@ -1250,7 +1428,7 @@ function copiarYa(t: string) {
   navigator.clipboard?.writeText(t).catch(() => {});
 }
 
-function PanelPublicar({ p, blobs, voz, propia, partes, cambiar }: { p: Project; blobs: Map<string, Blob>; voz: AudioBuffer | null; propia: AudioBuffer | null; partes: Map<string, AudioBuffer>; cambiar: (fn: (q: Project) => void) => void }) {
+function PanelPublicar({ p, blobs, voz, propia, partes, tomas, cambiar }: { p: Project; blobs: Map<string, Blob>; voz: AudioBuffer | null; propia: AudioBuffer | null; partes: Map<string, AudioBuffer>; tomas: Map<string, AudioBuffer>; cambiar: (fn: (q: Project) => void) => void }) {
   const [f, setF] = useState(-1);
   const [msg, setMsg] = useState('');
   const [video, setVideo] = useState<Blob | null>(null);
@@ -1279,7 +1457,7 @@ function PanelPublicar({ p, blobs, voz, propia, partes, cambiar }: { p: Project;
     setF(0); setMsg('Preparando el sonido…');
     await pantallaEncendida(true);
     try {
-      const mez = await mezclar(p, blobs, voz, propia, partes);
+      const mez = await mezclar(p, blobs, voz, propia, partes, tomas);
       const b = await exportar(p, blobs, mez, (x, m) => { setF(x); setMsg(m); });
       setVideo(b);
       await guardarArchivo(`${p.id}/final`, b);

@@ -6,6 +6,7 @@ import { SECCIONES } from './types';
 import { duracionTotal, uid } from './lib/autoedit';
 import { anclaEn, NOMBRE_ROTULO, rangoRotulo, rotulosDe, tiempoAncla } from './lib/rotulos';
 import { COLORES, ETIQUETA } from './lib/render';
+import { restaurarParte } from './lib/restaurar';
 
 export type Cambiar = (fn: (q: Project) => void, guardar?: boolean) => void | Promise<unknown>;
 
@@ -260,6 +261,20 @@ function Recorte({ p, seg, t, blob, cambiar, verEn }: { p: Project; seg: Segment
   );
 }
 
+/** Quita un plano y apunta ese trozo del vídeo para que el montaje automático no lo vuelva a poner. */
+export function quitarPlano(q: Project, seg: Segment) {
+  q.segments = q.segments.filter((x) => x.id !== seg.id);
+  q.descartes = [...(q.descartes ?? []), { clipId: seg.clipId, a: +seg.start.toFixed(3), b: +(seg.start + seg.dur * seg.speed).toFixed(3) }];
+}
+/** Quita un vídeo entero del proyecto: sus planos fuera y no vuelve a salir. */
+export function quitarVideo(q: Project, clipId: string) {
+  const c = q.clips.find((x) => x.id === clipId);
+  if (c) c.fuera = true;
+  q.segments = q.segments.filter((x) => x.clipId !== clipId);
+  if (q.graciosa?.clipId === clipId) q.graciosa = undefined;
+  if (q.portada?.clipId === clipId) q.portada = undefined;
+}
+
 export function EditarPlano({ p, seg, t, cambiar, cerrar, blob, verEn }: { p: Project; seg: Segment; t: number; cambiar: Cambiar; cerrar: () => void; blob?: Blob; verEn: (x: number) => void }) {
   const clip = p.clips.find((c) => c.id === seg.clipId)!;
   const [encuadre, setEncuadre] = useState(false);
@@ -293,7 +308,11 @@ export function EditarPlano({ p, seg, t, cambiar, cerrar, blob, verEn }: { p: Pr
         <button onClick={() => cambiar((q) => { const i = q.segments.findIndex((x) => x.id === seg.id); if (i > 0) [q.segments[i - 1], q.segments[i]] = [q.segments[i], q.segments[i - 1]]; })}>◀<small>Mover</small></button>
         <button onClick={() => cambiar((q) => { const i = q.segments.findIndex((x) => x.id === seg.id); if (i < q.segments.length - 1) [q.segments[i + 1], q.segments[i]] = [q.segments[i], q.segments[i + 1]]; })}>▶<small>Mover</small></button>
         <button onClick={() => cambiar((q) => { const i = q.segments.findIndex((x) => x.id === seg.id); q.segments.splice(i + 1, 0, { ...seg, id: uid() }); })}>⧉<small>Duplicar</small></button>
-        <button class="rojo" onClick={() => { cambiar((q) => { q.segments = q.segments.filter((x) => x.id !== seg.id); }); cerrar(); }}>🗑<small>Eliminar</small></button>
+        <button class="rojo" onClick={() => { cambiar((q) => { quitarPlano(q, seg); }); cerrar(); }}>🗑<small>Eliminar</small></button>
+      </div>
+      <div class="fila">
+        <button class="btn sec" onClick={() => { if (confirm(`¿Vuelvo a dejar «${SECCIONES.find((x) => x.id === seg.section)?.nombre}» como la montó la app al principio? El resto del vídeo no cambia.`)) { cambiar((q) => { restaurarParte(q, seg.section); }); cerrar(); } }}>↺ Esta parte como al principio</button>
+        <button class="btn sec rojo-txt" onClick={() => { if (confirm('¿Quito este vídeo entero? No vuelve a salir en ninguna parte (por ejemplo, si es de otra cafetería).')) { cambiar((q) => { quitarVideo(q, seg.clipId); }); cerrar(); } }}>🚫 Quitar este vídeo entero</button>
       </div>
 
       <Recorte p={p} seg={seg} t={t} blob={blob} cambiar={cambiar} verEn={verEn} />
@@ -336,7 +355,7 @@ export function EditarPlano({ p, seg, t, cambiar, cerrar, blob, verEn }: { p: Pr
 
       <h4>🔁 Cambiar por otro vídeo</h4>
       <div class="galeria">
-        {p.clips.map((c) => (
+        {p.clips.filter((c) => !c.fuera).map((c) => (
           <img src={c.thumb} class={c.id === seg.clipId ? 'on' : ''} onClick={() => mod((s) => { s.clipId = c.id; s.sujeto = undefined; s.start = Math.min(s.start, Math.max(0, c.dur - s.dur * s.speed)); if (s.dur * s.speed > c.dur) s.dur = +(c.dur / s.speed).toFixed(2); })} />
         ))}
       </div>

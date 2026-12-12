@@ -226,3 +226,16 @@ textarea { resize: vertical; }
 .nota-voz p { margin: 6px 0; }
 .nota-voz .fila .btn { margin: 4px 0; }
 .oido summary { cursor: pointer; font-size: 14px; }
+
+/* voz con IA y grabar encima del vídeo */
+.voz-ia { border-color: #b9d8a8; }
+.voz-ia .btn.grande { margin-top: 8px; }
+.pasos-voz { margin: 6px 0 10px; padding-left: 20px; font-size: 14px; line-height: 1.45; }
+.muestra { margin: 8px 0; padding: 10px 12px; background: #f4f8ef; border-left: 3px solid #7fb069; border-radius: 8px; font-size: 15px; line-height: 1.5; }
+.estado.grabando { color: #c0392b; font-weight: 600; }
+.chips.desde { margin: 6px 0; }
+.volver .chip i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; }
+.galeria.quitar span { position: relative; display: inline-block; }
+.galeria.quitar span .mini { position: absolute; top: 2px; right: 2px; padding: 0 6px; background: rgba(0,0,0,.6); color: #fff; }
+.rojo-txt { color: #c0392b; }
+audio { width: 100%; margin: 6px 0; }

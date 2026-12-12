@@ -26,6 +26,9 @@ export class Player {
   ac: AudioContext | null = null;
   src: AudioBufferSourceNode | null = null;
   inicio = 0;
+  /** reloj del sistema: mientras grabas tu voz el iPhone puede parar el sonido, y el vídeo tiene que seguir */
+  private perf0 = 0;
+  private sistema = false;
   raf = 0;
   zona = false;
   silenciar = false;
@@ -154,6 +157,9 @@ export class Player {
 
   private arrancarAudio() {
     this.src?.stop(); this.src = null;
+    this.perf0 = performance.now() - this.t * 1000;
+    this.sistema = this.silenciar;
+    if (this.silenciar) return;
     if (!this.ac) this.ac = new (window.AudioContext || (window as any).webkitAudioContext)();
     this.ac.resume();
     this.inicio = this.ac.currentTime - this.t;
@@ -172,7 +178,7 @@ export class Player {
     this.arrancarAudio();
     const loop = () => {
       if (!this.playing) return;
-      this.t = this.ac!.currentTime - this.inicio;
+      this.t = this.sistema || !this.ac ? (performance.now() - this.perf0) / 1000 : this.ac.currentTime - this.inicio;
       if (this.t >= this.total) { this.pause(); this.t = 0; this.dibujar(); this.onEnd?.(); return; }
       this.dibujar();
       this.onTime?.(this.t);

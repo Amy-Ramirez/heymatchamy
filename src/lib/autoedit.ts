@@ -43,6 +43,15 @@ function framesEn(c: ClipInfo, a: number, b: number) {
 
 type Usado = Map<string, [number, number][]>;
 
+/** Los vídeos que se pueden usar en el montaje (ni los quitados ni los que son solo para la parte graciosa). */
+export const usables = (p: Project) => p.clips.filter((c) => !c.soloGraciosa && !c.fuera);
+/** Lo ya usado empieza con los planos que has quitado: así no vuelven a salir. */
+function usadoInicial(p: Project): Usado {
+  const u: Usado = new Map();
+  for (const d of p.descartes ?? []) { const x = u.get(d.clipId) ?? []; x.push([d.a, d.b]); u.set(d.clipId, x); }
+  return u;
+}
+
 function solapa(usado: Usado, id: string, a: number, b: number) {
   return (usado.get(id) ?? []).some(([x, y]) => a < y + 0.3 && b > x - 0.3);
 }
@@ -104,10 +113,11 @@ export function candidatasTomas(clips: ClipInfo[]): Project['tomasCands'] {
 export function segTomas(p: Project): Segment | null {
   // la parte graciosa que has elegido tú manda
   const g = p.graciosa;
-  if (g && p.clips.some((c) => c.id === g.clipId)) {
+  if (g && p.clips.some((c) => c.id === g.clipId && !c.fuera)) {
     return { id: uid(), clipId: g.clipId, section: 'tomas', start: g.start, dur: g.dur, speed: 1, zoom: 'fijo', focus: [0.5, 0.45], crop: 1, bw: true, clipVol: 1 };
   }
-  const t = p.tomasCands[p.tomasIdx % Math.max(1, p.tomasCands.length)];
+  const cands = p.tomasCands.filter((x) => !p.clips.find((c) => c.id === x.clipId)?.fuera);
+  const t = cands[p.tomasIdx % Math.max(1, cands.length)];
   if (!t) return null;
   return { id: uid(), clipId: t.clipId, section: 'tomas', start: t.start, dur: t.dur, speed: 1, zoom: 'fijo', focus: [0.5, 0.45], crop: 1, bw: true, clipVol: 1 };
 }
@@ -201,12 +211,12 @@ function parecidos(x: FrameInfo, y: FrameInfo) {
 
 export function montar(p: Project): Segment[] {
   p.plantilla = PLANTILLA_V;
-  const usado: Usado = new Map();
+  const usado = usadoInicial(p);
   const vistos: FrameInfo[] = [];      // fotogramas de los planos ya elegidos
   const veces = new Map<string, number>();
   const tomas = p.graciosa ?? p.tomasCands[p.tomasIdx];
-  if (tomas) usado.set(tomas.clipId, [[tomas.start, tomas.start + tomas.dur]]);
-  const clips = p.clips.filter((c) => !c.soloGraciosa);
+  if (tomas) usado.set(tomas.clipId, [...(usado.get(tomas.clipId) ?? []), [tomas.start, tomas.start + tomas.dur]]);
+  const clips = usables(p);
   const orden = new Map(p.clips.map((c, i) => [c.id, i]));
   const segs: Segment[] = [];
   // las partes que sueles quitar en tus vídeos terminados ya no se montan
@@ -348,7 +358,7 @@ export function ajustarSecciones(p: Project, durs: Partial<Record<SectionId, num
     // planos de más de 3 s: partir en dos con otra toma
     for (const s of [...ss]) {
       if (s.dur <= 3.2) continue;
-      const usado: Usado = new Map();
+      const usado = usadoInicial(p);
       for (const x of p.segments) {
         const u = usado.get(x.clipId) ?? [];
         u.push([x.start, x.start + x.dur * x.speed]);
@@ -356,7 +366,7 @@ export function ajustarSecciones(p: Project, durs: Partial<Record<SectionId, num
       }
       const mitad = s.dur / 2;
       const cats: Cat[] = sec === 'sorbo' || sec === 'veredicto' ? ['persona', 'matcha'] : sec === 'lugar' ? ['fachada', 'interior'] : sec === 'comida' ? ['comida', 'matcha'] : ['matcha', 'preparacion', 'interior'];
-      const v = mejoresVentanas(p.clips.filter((c) => !c.soloGraciosa), cats, mitad, usado)[0];
+      const v = mejoresVentanas(usables(p), cats, mitad, usado)[0];
       if (!v) continue;
       s.dur = mitad;
       const nuevo: Segment = { ...s, id: uid(), clipId: v.clip.id, start: v.start, dur: mitad, speed: Math.min(1, (v.clip.dur - v.start) / mitad), zoom: s.zoom === 'golpe' ? 'in' : 'golpe' };

@@ -55,6 +55,8 @@ export interface ClipInfo {
   verde?: { h: number; s: number; l: number; n: number };
   /** Solo se usa para la parte graciosa: no entra en el resto del montaje. */
   soloGraciosa?: boolean;
+  /** Lo has quitado del vídeo (p. ej. es de otra cafetería): no vuelve a salir en ninguna parte. */
+  fuera?: boolean;
 }
 
 export type Zoom = 'in' | 'out' | 'golpe' | 'fijo' | 'paneo';
@@ -137,6 +139,22 @@ export interface TrozoVoz {
   desde: number;  // segundo de la grabación
   dur: number;    // lo que dura en el vídeo
   en: number;     // segundo del vídeo donde empieza
+  /** lo que suena de voz, si la parte dura más que la frase (para que ninguna parte sea un flash) */
+  voz?: number;
+}
+
+/**
+ * Un trozo de tu voz grabado encima del vídeo, mientras lo ves: suena en su sitio y el vídeo no cambia.
+ * Varias tomas pueden salir de la misma grabación (si grabas encima de una parte, la toma vieja se corta).
+ */
+export interface TomaVoz {
+  id: string;
+  archivo: string;  // la grabación: `${proyecto}/${archivo}`
+  en: number;       // segundo del vídeo donde empieza
+  desde: number;    // segundo de la grabación
+  dur: number;
+  dicho?: Word[];   // lo que dices (tiempo de la grabación); sin esto aún no tiene subtítulos
+  fallo?: string;   // no se pudieron crear sus subtítulos
 }
 
 /** Una parte regrabada aparte. */
@@ -149,7 +167,12 @@ export interface Project {
   clips: ClipInfo[];
   segments: Segment[];
   guion: Partial<Record<SectionId, string>>;
-  voz?: { offset: number; dur: number };
+  /** la voz que lee el guion (el vídeo se ajusta a ella); ia: creada con tu voz de ElevenLabs */
+  voz?: { offset: number; dur: number; ia?: boolean; texto?: string };
+  /** lo que grabas tú encima del vídeo, a trozos */
+  tomas?: TomaVoz[];
+  /** planos que has quitado (trozo de cada vídeo): el montaje automático no los vuelve a poner */
+  descartes?: { clipId: string; a: number; b: number }[];
   palabras: Word[];      // subtítulos (tiempo del vídeo final)
   dicho?: Word[];        // transcripción bruta de la voz (tiempo de la nota de voz)
   dichoAprox?: boolean;  // dicho = el guion repartido al ritmo de tu voz (falta escuchar las palabras exactas)
