@@ -131,15 +131,15 @@ export async function cargarWhisper(p?: Progreso, ligero = false) {
   return asr;
 }
 
-export async function transcribir(audio16k: Float32Array, p?: Progreso): Promise<Word[]> {
+export async function transcribir(audio16k: Float32Array, p?: Progreso, ligero?: boolean): Promise<Word[]> {
   revisarCierre();
   // marca «escuchando»: si el iPhone cierra la app a mitad, la próxima vez se usa el transcriptor ligero
   localStorage.setItem(EN_CURSO, String(Date.now()));
-  try { return await escuchar(audio16k, p); } finally { localStorage.removeItem(EN_CURSO); }
+  try { return await escuchar(audio16k, p, ligero ?? transcriptorLigero()); } finally { localStorage.removeItem(EN_CURSO); }
 }
 
-async function escuchar(audio16k: Float32Array, p?: Progreso): Promise<Word[]> {
-  const t = await cargarWhisper(p, transcriptorLigero());
+async function escuchar(audio16k: Float32Array, p: Progreso | undefined, ligero: boolean): Promise<Word[]> {
+  const t = await cargarWhisper(p, ligero);
   p?.('Escuchando tu voz…');
   const r = await t(audio16k, {
     language: 'spanish', task: 'transcribe', return_timestamps: 'word', chunk_length_s: 30, stride_length_s: 5,

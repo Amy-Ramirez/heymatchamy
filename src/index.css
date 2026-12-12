@@ -302,3 +302,6 @@ audio { width: 100%; margin: 6px 0; }
 .clip.movible { touch-action: none; }
 .clip.llevando { z-index: 6; opacity: .85; box-shadow: 0 6px 18px rgba(0,0,0,.6); }
 .raya-destino { position: absolute; top: -4px; height: 66px; width: 4px; margin-left: -3px; background: #fff; border-radius: 2px; z-index: 7; pointer-events: none; box-shadow: 0 0 6px #7fb069; }
+.subs-limpio { max-width: 360px; text-align: center; }
+.subs-limpio .barra { height: 8px; background: #eee; border-radius: 4px; overflow: hidden; margin: 10px 0; }
+.subs-limpio .barra div { height: 100%; background: #7fb069; }

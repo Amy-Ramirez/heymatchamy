@@ -212,13 +212,11 @@ export function Pistas({ p, t, playing, sel, selR, selV, onSel, onSelR, onSelV, 
   const bordeVoz = (tk: TomaVoz, lado: 'ini' | 'fin') => (e: PointerEvent) => tirador(e, (d, q, base) => {
     const b = base.tomas?.find((y) => y.id === tk.id);
     if (!b) return;
-    q.tomas = JSON.parse(JSON.stringify(base.tomas));
     recortarToma(q, tk.id, lado, lado === 'ini' ? b.en + d : b.en + b.dur + d, bufs.get(tk.archivo)?.duration ?? b.desde + b.dur);
   });
   const moverVoz = (tk: TomaVoz) => (e: PointerEvent) => tirador(e, (d, q, base) => {
     const b = base.tomas?.find((y) => y.id === tk.id);
     if (!b) return;
-    q.tomas = JSON.parse(JSON.stringify(base.tomas));
     moverToma(q, tk.id, b.en + d);
   });
   const tomas = p.tomas ?? [];
