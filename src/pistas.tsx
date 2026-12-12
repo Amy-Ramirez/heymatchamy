@@ -138,6 +138,56 @@ export function Pistas({ p, t, playing, sel, selR, selV, onSel, onSelR, onSelV, 
     el.addEventListener('pointercancel', soltar);
   }
 
+  // arrastrar un plano (ya elegido) para llevarlo antes o después; al soltar, cae en el corte más cercano
+  const [arr, setArr] = useState<{ id: string; dx: number } | null>(null);
+  /** Posición final del plano si lo sueltas desplazado dx píxeles (su centro manda). */
+  function destinoArr(id: string, dx: number) {
+    const k = p.segments.findIndex((s) => s.id === id);
+    const centro = inicioDe(p.segments, id) + p.segments[k].dur / 2 + dx / PX;
+    const otros = p.segments.filter((s) => s.id !== id);
+    let a = 0;
+    for (let i = 0; i < otros.length; i++) { if (centro < a + otros[i].dur / 2) return i; a += otros[i].dur; }
+    return otros.length;
+  }
+  const arrastrarPlano = (s: Segment) => (e: PointerEvent) => {
+    if (fijo(s)) return;
+    e.stopPropagation(); e.preventDefault();
+    const el = e.currentTarget as HTMLElement, cont = ref.current!;
+    try { el.setPointerCapture?.(e.pointerId); } catch { /* sin captura también funciona */ }
+    const x0 = e.clientX, sc0 = cont.scrollLeft;
+    let ult = x0, dx = 0, movido = false;
+    arrastrando.current = true;
+    const calc = () => { dx = ult - x0 + (cont.scrollLeft - sc0); setArr({ id: s.id, dx }); };
+    // cerca del borde, la línea de tiempo se desplaza sola para llegar más lejos
+    const auto = window.setInterval(() => {
+      if (!movido) return;
+      const rc = cont.getBoundingClientRect();
+      if (ult < rc.left + 44) cont.scrollLeft -= 9; else if (ult > rc.right - 44) cont.scrollLeft += 9; else return;
+      calc();
+    }, 30);
+    const mover = (ev: PointerEvent) => { ult = ev.clientX; if (Math.abs(ult - x0) > 6) movido = true; if (movido) calc(); };
+    const soltar = () => {
+      clearInterval(auto);
+      el.removeEventListener('pointermove', mover); el.removeEventListener('pointerup', soltar); el.removeEventListener('pointercancel', soltar);
+      arrastrando.current = false;
+      setArr(null);
+      if (!movido) return;
+      const d = destinoArr(s.id, dx);
+      let x = -1;
+      cambiar((q) => { if (moverPlano(q, s.id, d)) x = inicioDe(q.segments, s.id); });
+      prog.current = -1;
+      seek(x >= 0 ? x + 0.01 : t);
+    };
+    el.addEventListener('pointermove', mover); el.addEventListener('pointerup', soltar); el.addEventListener('pointercancel', soltar);
+  };
+  // dónde caería el plano que arrastras (raya blanca)
+  let raya: number | null = null;
+  if (arr) {
+    const d = destinoArr(arr.id, arr.dx), [lo, hi] = huecoPlanos(p.segments);
+    const otros = p.segments.filter((s) => s.id !== arr.id), dd = Math.max(lo, Math.min(hi, d));
+    raya = dd < otros.length ? inicioDe(p.segments, otros[dd].id) : total;
+  }
+
   const bordeClip = (s: Segment, lado: 'ini' | 'fin') => (e: PointerEvent) => tirador(e, (d, q, base) => {
     const i = base.segments.findIndex((x) => x.id === s.id);
     const c = clips.get(s.clipId);
@@ -193,9 +243,11 @@ export function Pistas({ p, t, playing, sel, selR, selV, onSel, onSelR, onSelV, 
               const c = clips.get(s.clipId);
               const color = SECCIONES.find((z) => z.id === s.section)?.color;
               const on = sel === s.id;
+              const va = arr?.id === s.id;
               return (
-                <div key={s.id} class={on ? 'clip on' : 'clip'}
-                  style={{ width: `${s.dur * PX}px`, borderTopColor: color, backgroundImage: c ? `url(${c.thumb})` : '', filter: s.bw ? 'grayscale(1)' : '' }}
+                <div key={s.id} class={`clip${on ? ' on' : ''}${va ? ' llevando' : ''}${on && !fijo(s) ? ' movible' : ''}`}
+                  onPointerDown={on ? arrastrarPlano(s) : undefined}
+                  style={{ width: `${s.dur * PX}px`, borderTopColor: color, backgroundImage: c ? `url(${c.thumb})` : '', filter: s.bw ? 'grayscale(1)' : '', transform: va ? `translateX(${arr!.dx}px)` : '' }}
                   onClick={(e) => { e.stopPropagation(); onSelR(null); onSelV(null); onSel(s.id); seek(a + 0.01); }}>
                   <span class="clip-dur">{s.dur.toFixed(1)}s{s.speed !== 1 ? ` · ${+s.speed.toFixed(2)}×` : ''}{s.clipVol > 1.05 ? ' 🔊' : ''}</span>
                   {on && <><div class="tirador izq" onPointerDown={bordeClip(s, 'ini')} /><div class="tirador der" onPointerDown={bordeClip(s, 'fin')} /></>}
@@ -203,6 +255,7 @@ export function Pistas({ p, t, playing, sel, selR, selV, onSel, onSelR, onSelV, 
               );
             })}
           </div>
+          {raya !== null && <div class="raya-destino" style={{ left: `${raya * PX + ancho / 2}px` }} />}
           <div class="pista-textos">
             {rs.map((r) => {
               const [a, b] = rangoRotulo(p.segments, r);
@@ -356,6 +409,80 @@ function Recorte({ p, seg, t, blob, cambiar, verEn }: { p: Project; seg: Segment
 }
 
 /** Quita un plano y apunta ese trozo del vídeo para que el montaje automático no lo vuelva a poner. */
+/** Dónde pueden ir los planos que se mueven (índices): después de la intro y antes de las tomas falsas. */
+export function huecoPlanos(segs: Segment[]): [number, number] {
+  let lo = 0, hi = segs.length - 1;
+  while (lo < segs.length && segs[lo].section === 'gancho') lo++;
+  while (hi >= 0 && segs[hi].section === 'tomas') hi--;
+  return [lo, hi];
+}
+/** La intro y las tomas falsas se quedan en su sitio. */
+export const fijo = (s: Segment) => s.section === 'gancho' || s.section === 'tomas';
+
+/**
+ * Lleva un plano a otro sitio (`destino` = su posición en la lista final). Sus textos van con él:
+ * los que están solo en ese plano, tal cual; los que siguen en otros planos se parten (lo de este plano se va con él
+ * y lo demás se queda). Tu voz no se mueve. Devuelve si lo ha movido.
+ */
+export function moverPlano(q: Project, id: string, destino: number): boolean {
+  const segs = q.segments;
+  const k = segs.findIndex((s) => s.id === id);
+  const S = segs[k];
+  if (!S || fijo(S)) return false;
+  const [lo, hi] = huecoPlanos(segs);
+  destino = Math.max(lo, Math.min(hi, destino));
+  if (destino === k) return false;
+  const rs = conRotulos(q);
+  const copia = (r: Rotulo): Rotulo => ({ ...JSON.parse(JSON.stringify(r)), id: `${r.id}-${Math.random().toString(36).slice(2, 6)}` });
+  const ini = (s: Segment) => ({ seg: s.id, off: 0, t: 0 });
+  const fin = (s: Segment) => ({ seg: s.id, off: s.dur, t: 0 });
+  // 1) textos que pasan por este plano y por otros: lo de este plano se va con él
+  const pos0 = new Map(segs.map((s, i) => [s.id, i]));
+  for (const r of [...rs]) {
+    const i = pos0.get(r.a.seg) ?? -1, j = pos0.get(r.b.seg) ?? -1;
+    if (i < 0 || j < 0 || i >= j || k < i || k > j) continue;
+    const suyo = copia(r);
+    suyo.a = k === i ? { ...r.a } : ini(S);
+    suyo.b = k === j ? { ...r.b } : fin(S);
+    rs.push(suyo);
+    if (k === i) r.a = ini(segs[k + 1]);
+    if (k === j) r.b = fin(segs[k - 1]);
+  }
+  // 2) el plano cambia de sitio
+  segs.splice(k, 1);
+  segs.splice(destino, 0, S);
+  // 3) un texto de otros planos que queda partido por el plano que llega: se corta a su alrededor (no se le pone encima)
+  const pos = new Map(segs.map((s, i) => [s.id, i]));
+  for (const r of [...rs]) {
+    if (r.a.seg === S.id || r.b.seg === S.id) continue;
+    const i = pos.get(r.a.seg) ?? -1, j = pos.get(r.b.seg) ?? -1;
+    if (!(i >= 0 && i < destino && destino < j)) continue;
+    const resto = copia(r);
+    resto.a = ini(segs[destino + 1]);
+    r.b = fin(segs[destino - 1]);
+    rs.push(resto);
+  }
+  // 4) la escena: si su parte del vídeo queda partida, pasa a ser de la escena donde ha caído
+  const ix = segs.flatMap((s, i) => (s.section === S.section ? [i] : []));
+  if (ix[ix.length - 1] - ix[0] !== ix.length - 1) {
+    const ant = segs[destino - 1], sig = segs[destino + 1];
+    S.section = (ant && ant.section !== 'gancho' ? ant : sig && sig.section !== 'tomas' ? sig : ant ?? sig).section;
+  }
+  return true;
+}
+
+/** Posición final para llevar un plano al corte más cercano a un instante del vídeo. */
+export function destinoEn(segs: Segment[], id: string, t: number): number {
+  const k = segs.findIndex((s) => s.id === id);
+  let a = 0, corte = segs.length;
+  for (let i = 0; i < segs.length; i++) {
+    const b = a + segs[i].dur;
+    if (t < b) { corte = t - a < b - t ? i : i + 1; break; }
+    a = b;
+  }
+  return corte <= k ? corte : corte - 1;
+}
+
 export function quitarPlano(q: Project, seg: Segment) {
   q.segments = q.segments.filter((x) => x.id !== seg.id);
   q.descartes = [...(q.descartes ?? []), { clipId: seg.clipId, a: +seg.start.toFixed(3), b: +(seg.start + seg.dur * seg.speed).toFixed(3) }];
@@ -376,6 +503,10 @@ export function EditarPlano({ p, seg, t, cambiar, cerrar, blob, verEn }: { p: Pr
   const ini = inicioDe(p.segments, seg.id);
   const local = t - ini;
   const maxDur = (clip.dur - seg.start) / seg.speed;
+  const idx = p.segments.findIndex((x) => x.id === seg.id);
+  const [lo, hi] = huecoPlanos(p.segments);
+  /** Lo lleva a otra posición y pone el cursor al principio del plano, para verlo en su sitio nuevo. */
+  const llevar = (d: number) => { let x = -1; cambiar((q) => { if (moverPlano(q, seg.id, d)) x = inicioDe(q.segments, seg.id); }); if (x >= 0) verEn(x + 0.01); };
   const durar = (d: number) => mod((s) => { s.dur = +Math.max(MIN, Math.min(s.dur + d, (clip.dur - s.start) / s.speed)).toFixed(2); });
   const velocidad = (v: number) => mod((s) => {
     s.speed = v;
@@ -399,11 +530,17 @@ export function EditarPlano({ p, seg, t, cambiar, cerrar, blob, verEn }: { p: Pr
           s.dur = +local.toFixed(3);
           q.segments.splice(i + 1, 0, b);
         })}>✂️<small>Dividir</small></button>
-        <button onClick={() => cambiar((q) => { const i = q.segments.findIndex((x) => x.id === seg.id); if (i > 0) [q.segments[i - 1], q.segments[i]] = [q.segments[i], q.segments[i - 1]]; })}>◀<small>Mover</small></button>
-        <button onClick={() => cambiar((q) => { const i = q.segments.findIndex((x) => x.id === seg.id); if (i < q.segments.length - 1) [q.segments[i + 1], q.segments[i]] = [q.segments[i], q.segments[i + 1]]; })}>▶<small>Mover</small></button>
+        <button disabled={fijo(seg) || idx <= lo} onClick={() => llevar(idx - 1)}>◀<small>Antes</small></button>
+        <button disabled={fijo(seg) || idx >= hi} onClick={() => llevar(idx + 1)}>▶<small>Después</small></button>
         <button onClick={() => cambiar((q) => { const i = q.segments.findIndex((x) => x.id === seg.id); q.segments.splice(i + 1, 0, { ...seg, id: uid() }); })}>⧉<small>Duplicar</small></button>
         <button class="rojo" onClick={() => { cambiar((q) => { quitarPlano(q, seg); }); cerrar(); }}>🗑<small>Eliminar</small></button>
       </div>
+      {fijo(seg)
+        ? <small class="suave">{seg.section === 'gancho' ? 'La intro se queda' : 'Las tomas falsas se quedan'} en su sitio (no se puede mover).</small>
+        : <>
+          <button class="btn sec" disabled={t >= ini - 0.01 && t <= ini + seg.dur + 0.01} onClick={() => llevar(destinoEn(p.segments, seg.id, t))}>📍 Llevarlo a donde está el cursor</button>
+          <small class="suave">Se mueve con sus textos y pegatinas; tu voz se queda donde está. Para llevarlo más lejos: arrástralo en la línea de tiempo, o mueve la línea de tiempo hasta donde lo quieras y toca «📍 Llevarlo a donde está el cursor».</small>
+        </>}
       <div class="fila">
         <button class="btn sec" onClick={() => { if (confirm(`¿Vuelvo a dejar «${SECCIONES.find((x) => x.id === seg.section)?.nombre}» como la montó la app al principio? El resto del vídeo no cambia.`)) { cambiar((q) => { restaurarParte(q, seg.section); }); cerrar(); } }}>↺ Esta parte como al principio</button>
         <button class="btn sec rojo-txt" onClick={() => { if (confirm('¿Quito este vídeo entero? No vuelve a salir en ninguna parte (por ejemplo, si es de otra cafetería).')) { cambiar((q) => { quitarVideo(q, seg.clipId); }); cerrar(); } }}>🚫 Quitar este vídeo entero</button>

@@ -297,3 +297,8 @@ audio { width: 100%; margin: 6px 0; }
 .palabras-voz { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 10px; }
 .palabras-voz button { border: 1px solid #d6e5cf; background: #fff; border-radius: 8px; padding: 4px 7px; font-size: 13px; }
 .palabras-voz button.on { background: #7fb069; color: #fff; border-color: #7fb069; }
+
+/* mover un plano arrastrándolo */
+.clip.movible { touch-action: none; }
+.clip.llevando { z-index: 6; opacity: .85; box-shadow: 0 6px 18px rgba(0,0,0,.6); }
+.raya-destino { position: absolute; top: -4px; height: 66px; width: 4px; margin-left: -3px; background: #fff; border-radius: 2px; z-index: 7; pointer-events: none; box-shadow: 0 0 6px #7fb069; }
