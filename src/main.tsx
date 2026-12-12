@@ -4,6 +4,9 @@ import { App } from './app.tsx'
 
 render(<App />, document.getElementById('app')!)
 
+// la voz con IA ya no está: su clave no se queda guardada en el móvil
+localStorage.removeItem('elevenlabs')
+
 // Modo app instalable: funciona sin conexión. Se actualiza sola porque el service worker
 // pide siempre primero la versión nueva a internet (sin recargar a mitad de una exportación).
 if ('serviceWorker' in navigator && import.meta.env.PROD) {

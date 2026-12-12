@@ -1,5 +1,5 @@
 // Dibuja un fotograma del vídeo final. Lo usan la vista previa y la exportación (mismo resultado).
-import type { Project, Rotulo, Segment, Word } from '../types';
+import type { Project, Rotulo, SectionId, Segment, Word } from '../types';
 import { rangos } from './autoedit';
 import { rangoRotulo, rotulosDe } from './rotulos';
 import { ajustes } from './ajustes';
@@ -497,7 +497,12 @@ export function grupos(ws: Word[]): Word[][] {
   return out;
 }
 
-function subtitulos(ctx: Ctx, gs: Word[][], t: number, y: number) {
+/** Tamaño de los subtítulos (veces el normal) y altura de cada sitio. */
+export const TAM_SUBS = { s: 0.75, m: 1, l: 1.3, xl: 1.6 } as const;
+// arriba: por encima de las notas a mano (que empiezan hacia y=390), dentro de la zona segura
+const Y_SUBS = { arriba: 310, centro: 960, abajo: 1120 } as const;
+
+function subtitulos(ctx: Ctx, gs: Word[][], t: number, y: number, escala = 1) {
   for (let gi = 0; gi < gs.length; gi++) {
     const g = gs[gi];
     const fin = Math.min(g[g.length - 1].b + 0.25, gs[gi + 1]?.[0].a ?? 1e9);
@@ -505,10 +510,10 @@ function subtitulos(ctx: Ctx, gs: Word[][], t: number, y: number) {
     const act = g.findIndex((w, k) => t >= w.a && t < (g[k + 1]?.a ?? fin));
     ctx.save();
     ctx.textBaseline = 'middle'; ctx.textAlign = 'left'; ctx.lineJoin = 'round';
-    let px = 82;
+    let px = Math.round(82 * escala);
     const pal = g.map((w) => w.w.toUpperCase());
     const medir = () => { ctx.font = f(px); return pal.reduce((s, w) => s + ctx.measureText(w + ' ').width, 0); };
-    while (medir() > ZS.x1 - ZS.x0 && px > 50) px -= 4;
+    while (medir() > ZS.x1 - ZS.x0 && px > 40) px -= 4;
     let x = CX - medir() / 2;
     pal.forEach((w, k) => {
       const activa = k === act;
@@ -548,8 +553,13 @@ export function dibujarCapas(ctx: Ctx, p: Project, t: number, gs: Word[][], comp
     if (ro.tipo === 'lugar' && !ro.pos) conLugar = true;
   }
   if (enTomas) return;
-  // con el nombre del sitio abajo, los subtítulos suben para no pisarlo
-  if (p.subsOn && gs.length) subtitulos(ctx, gs, t, conLugar ? 820 : 1120);
+  if (!p.subsOn || !gs.length) return;
+  // el estilo que has elegido para esta parte (tamaño y sitio)
+  const sec = (Object.entries(r) as [SectionId, [number, number]][]).find(([, [a, b]]) => t >= a && t < b)?.[0];
+  const e = (sec && p.subsEstilo?.[sec]) || {};
+  if (e.no) return;
+  // con el nombre del sitio abajo, los subtítulos suben para no pisarlo (si no has elegido tú dónde van)
+  subtitulos(ctx, gs, t, e.pos ? Y_SUBS[e.pos] : conLugar ? 820 : Y_SUBS.abajo, TAM_SUBS[e.tam ?? 'm']);
 }
 
 // ------------------------------------------------------------------ portada

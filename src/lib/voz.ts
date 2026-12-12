@@ -15,30 +15,6 @@ const MIN_PARTE = 1.6;
 /** Lo que se tarda en leer en voz alta (unas 2,7 palabras por segundo, como hablas tú). */
 const lectura = (n: number) => 0.5 + n * 0.37;
 
-/**
- * Subtítulos sacados del guion (cuando no hay voz): cada parte del guion se reparte por su parte del vídeo.
- * Así el vídeo ya se ve terminado y se entiende sin grabar nada.
- */
-export function subsDeGuion(p: Project, sinTocar: [number, number][] = []): Word[] {
-  const r = rangos(p.segments);
-  const out: Word[] = [];
-  // las partes en las que has grabado algo llevan tus palabras, no el guion
-  for (const s of ORDEN_VOZ) { const ra = r[s]; if (ra && !pisa(sinTocar, ra[0], ra[1])) out.push(...guionEn(p, s, ra[0], ra[1])); }
-  return out;
-}
-
-/** El guion de una parte, repartido entre a y b (al ritmo al que lo leerías). */
-function guionEn(p: Project, s: SectionId, ini: number, fin: number): Word[] {
-  const ws = palabras(p.guion[s] ?? '');
-  if (!ws.length) return [];
-  const a = ini + 0.15, b = Math.min(fin - 0.1, a + lectura(ws.length));
-  const peso = ws.map((w) => w.length + 2), tot = peso.reduce((x, y) => x + y, 0);
-  const out: Word[] = [];
-  let t = a;
-  ws.forEach((w, k) => { const d = ((b - a) * peso[k]) / tot; out.push({ w, a: +t.toFixed(3), b: +(t + d - 0.02).toFixed(3) }); t += d; });
-  return out;
-}
-
 // ------------------------------------------------------------------ lo que grabas tú encima del vídeo
 /** Tramos del vídeo que tienen una toma tuya (ordenados y unidos). */
 export function cubiertos(p: Project): [number, number][] {
@@ -71,7 +47,12 @@ export function palabrasVoz(p: Project): Word[] {
  * Devuelve la lista nueva (las tomas que quedan, recortadas, más la nueva).
  */
 export function ponerToma(tomas: TomaVoz[], n: TomaVoz): TomaVoz[] {
-  const a = n.en, b = n.en + n.dur, out: TomaVoz[] = [];
+  return [...quitarTramo(tomas, n.en, n.en + n.dur), n].sort((x, y) => x.en - y.en);
+}
+
+/** Quita tu voz de un tramo del vídeo (p. ej. de una parte): lo de antes y lo de después se queda. */
+export function quitarTramo(tomas: TomaVoz[], a: number, b: number): TomaVoz[] {
+  const out: TomaVoz[] = [];
   for (const t of tomas) {
     const ta = t.en, tb = t.en + t.dur;
     if (tb <= a + 0.05 || ta >= b - 0.05) { out.push(t); continue; }        // no se tocan
@@ -81,8 +62,14 @@ export function ponerToma(tomas: TomaVoz[], n: TomaVoz): TomaVoz[] {
       out.push({ ...t, id: t.id + 'b', en: +b.toFixed(3), desde: +(t.desde + c).toFixed(3), dur: +(tb - b).toFixed(3) });
     }
   }
-  out.push(n);
-  return out.sort((x, y) => x.en - y.en);
+  return out.filter((t) => t.dur > 0.15);
+}
+
+/** Cuánto de un tramo tiene tu voz (0..1). */
+export function conVoz(p: Project, a: number, b: number): number {
+  let s = 0;
+  for (const [x, y] of cubiertos(p)) s += Math.max(0, Math.min(b, y) - Math.max(a, x));
+  return b > a ? s / (b - a) : 0;
 }
 
 /** Corrige (o quita, si nuevo está vacío) una palabra de los subtítulos, esté en la voz del guion o en una toma. */
@@ -125,12 +112,10 @@ export function migrarVoz(q: Project, uid: () => string): { de: string; a: strin
   return copias;
 }
 
-/** Subtítulos que salen en el vídeo: los de tu voz y, donde no hay voz, el guion. */
+/** Subtítulos que salen en el vídeo: solo lo que dices tú (sin voz, no hay subtítulos). */
 export function palabrasDe(p: Project): Word[] {
   if (p.modo === 'editado') return p.palabras;
-  if (vozGuion(p)) return palabrasVoz(p);
-  const tomas = palabrasTomas(p);
-  return [...subsDeGuion(p, cubiertos(p)), ...tomas].sort((x, y) => x.a - y.a);
+  return palabrasVoz(p);
 }
 
 /** Alarga las partes que se quedan cortas para que el guion se pueda leer (como si lo dijeras tú). */
@@ -197,8 +182,8 @@ export function aplicarVoz(q: Project) {
   // subtítulos: las palabras de cada trozo, llevadas a su sitio en el vídeo
   const pal: Word[] = [];
   for (const tr of trozos) {
-    // una parte que aún no has grabado lleva el guion en subtítulos (si le quitaste la voz, nada)
-    if (tr.src === 'nada') { if (!sin.has(tr.sec)) pal.push(...guionEn(q, tr.sec, tr.en, tr.en + tr.dur)); continue; }
+    // una parte sin voz no lleva subtítulos
+    if (tr.src === 'nada') continue;
     const fuente = tr.src === 'voz' ? subsVoz : alinear(q, partes[tr.sec]!.dicho).subs;
     const suena = tr.voz ?? tr.dur;
     for (const w of fuente) {

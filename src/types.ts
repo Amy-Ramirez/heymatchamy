@@ -157,6 +157,9 @@ export interface TomaVoz {
   fallo?: string;   // no se pudieron crear sus subtítulos
 }
 
+/** Cómo salen los subtítulos en una parte del vídeo (lo eliges tú en cada escena). */
+export interface EstiloSubs { tam?: 's' | 'm' | 'l' | 'xl'; pos?: 'arriba' | 'centro' | 'abajo'; no?: boolean }
+
 /** Una parte regrabada aparte. */
 export interface ParteVoz { offset: number; dur: number; dicho: Word[]; /** subtítulos del guion a tu ritmo (aún sin escuchar tus palabras exactas) */ aprox?: boolean }
 
@@ -171,6 +174,8 @@ export interface Project {
   voz?: { offset: number; dur: number; ia?: boolean; texto?: string };
   /** lo que grabas tú encima del vídeo, a trozos */
   tomas?: TomaVoz[];
+  /** tamaño y sitio de los subtítulos en cada parte */
+  subsEstilo?: Partial<Record<SectionId, EstiloSubs>>;
   /** planos que has quitado (trozo de cada vídeo): el montaje automático no los vuelve a poner */
   descartes?: { clipId: string; a: number; b: number }[];
   palabras: Word[];      // subtítulos (tiempo del vídeo final)
