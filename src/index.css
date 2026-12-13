@@ -310,3 +310,7 @@ audio { width: 100%; margin: 6px 0; }
 .subs-limpio .barra div { height: 100%; background: #7fb069; }
 .tarjeta.generar { margin: 10px 0; }
 .tarjeta.generar p { margin: 4px 0 8px; }
+#version-nueva { position: fixed; left: 10px; right: 10px; bottom: calc(env(safe-area-inset-bottom) + 10px); z-index: 1000; display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 12px; background: #26461c; color: #fff; font-size: 14px; box-shadow: 0 4px 16px rgba(0,0,0,.3); }
+#version-nueva span { flex: 1; }
+#version-nueva button { border: 0; border-radius: 8px; padding: 8px 12px; background: #7fb069; color: #fff; font-weight: 700; font-size: 14px; }
+#version-nueva button.no { background: transparent; padding: 8px 4px; }

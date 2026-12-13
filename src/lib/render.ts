@@ -500,8 +500,9 @@ export function grupos(ws: Word[]): Word[][] {
 /** Sitio de siempre de los subtítulos (centro de la línea). */
 export const SUBS0 = { x: CX, y: 1120 };
 const TAM_SUBS = { s: 0.75, m: 1, l: 1.3, xl: 1.6 } as const;
-// arriba: por encima de las notas a mano (que empiezan hacia y=390), dentro de la zona segura
-export const Y_SUBS = { arriba: 310, centro: 960, abajo: 1120 } as const;
+// arriba: por encima de las notas a mano (que empiezan hacia y=390), dentro de la zona segura;
+// abajo: abajo del todo, justo encima de donde TikTok e Instagram ponen tu nombre y la descripción
+export const Y_SUBS = { arriba: 310, centro: 960, abajo: 1480 } as const;
 
 /** Cómo van los subtítulos en una escena: tamaño, cuánto se han movido y si se quitan. */
 export function estiloSubs(p: Project, sec?: SectionId): { escala: number; pos?: [number, number]; no: boolean } {

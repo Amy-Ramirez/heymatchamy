@@ -69,3 +69,10 @@ export function sinBucles(ws: Word[]): { ws: Word[]; desde?: number } {
 /** Frases que Whisper se inventa con música o silencio (vienen de los subtítulos de YouTube con los que aprendió). */
 export const INVENTADO = /amara\.org|suscr[ií]b|subt[ií]tulos (realizados|por|hechos)/i;
 
+/** Lo que dice Whisper cuando solo hay música o ruido (si es lo único que oye en un trozo, se descarta). */
+const RELLENO = /^(gracias( por ver(lo|me)?| a todos)?|m[uú]sica|aplausos|risas|ah+|oh+|mmm+|hmm+)$/i;
+export function esRelleno(ws: { w: string }[]): boolean {
+  const t = ws.map((w) => w.w).join(' ').replace(/[¡!¿?.,…"«»()\[\]]/g, '').trim();
+  return !t || RELLENO.test(t);
+}
+

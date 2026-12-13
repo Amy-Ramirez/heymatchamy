@@ -6,7 +6,7 @@ import {
 import textEmb from './clip-text.json';
 import rasgosEmb from './clip-rasgos.json';
 import type { Cat, Word } from '../types';
-import { INVENTADO, SR, sinBucles, trozosDeVoz } from './oido';
+import { INVENTADO, SR, esRelleno, sinBucles, trozosDeVoz } from './oido';
 
 env.allowLocalModels = false;
 env.useBrowserCache = true;
@@ -130,14 +130,34 @@ export function revisarCierre(): boolean {
  */
 export async function cargarWhisper(p?: Progreso, ligero = false) {
   if (asr && asrLigero !== ligero) { try { await asr.dispose?.(); } catch { /* */ } asr = null; }
-  if (!asr) {
-    asr = await pipeline('automatic-speech-recognition', ligero ? 'onnx-community/whisper-base_timestamped' : 'onnx-community/whisper-small_timestamped', {
-      dtype: { encoder_model: 'q8', decoder_model_merged: 'q8' } as any,
-      progress_callback: cbDescarga('el transcriptor de voz', p),
-    });
-    asrLigero = ligero;
+  // si se corta la descarga (pasa en el móvil), se reintenta: lo ya descargado no se vuelve a bajar
+  for (let intento = 1; !asr; intento++) {
+    try {
+      asr = await pipeline('automatic-speech-recognition', ligero ? 'onnx-community/whisper-base_timestamped' : 'onnx-community/whisper-small_timestamped', {
+        dtype: { encoder_model: 'q8', decoder_model_merged: 'q8' } as any,
+        progress_callback: cbDescarga('el transcriptor de voz', p),
+      });
+    } catch (e) {
+      if (!esDeRed(e) || intento >= 3) throw e;
+      p?.('Se ha cortado la descarga: lo intento otra vez…');
+      await new Promise((ok) => setTimeout(ok, 2000 * intento));
+    }
   }
+  asrLigero = ligero;
   return asr;
+}
+
+/** ¿Es un fallo de conexión (descarga cortada)? */
+export const esDeRed = (e: unknown) => /load failed|failed to fetch|network|fetch|conexi|offline|internet/i.test(String((e as Error)?.message ?? e));
+/** ¿Se ha quedado sin memoria? */
+export const esDeMemoria = (e: unknown) => /memory|memoria|allocation|abort|RangeError|wasm|out of bounds/i.test(String((e as Error)?.message ?? e));
+
+/** El error explicado (para que se entienda qué ha pasado y qué hacer). */
+export function explicar(e: unknown): string {
+  const m = String((e as Error)?.message ?? e);
+  if (esDeRed(e)) return 'Se ha cortado la conexión mientras descargaba el transcriptor. Conéctate a una wifi y dale otra vez (lo ya descargado no se vuelve a bajar).';
+  if (esDeMemoria(e)) return 'El móvil se ha quedado sin memoria. Cierra las otras apps y dale otra vez.';
+  return `Algo ha fallado (${m.slice(0, 120)}). Dale otra vez.`;
 }
 
 /** Lo que se dice en un audio (16 kHz), palabra a palabra. */
@@ -191,7 +211,7 @@ async function oir(t: any, x: Float32Array, a: number, b: number, otraVez: boole
   let ws = chunks
     .map((c) => ({ w: c.text.trim(), a: +(a + c.timestamp[0]).toFixed(3), b: +(a + (c.timestamp[1] ?? c.timestamp[0] + 0.3)).toFixed(3) }))
     .filter((w) => w.w && w.a < b + 0.3);
-  if (INVENTADO.test(ws.map((w) => w.w).join(' ')) && ws.length < 8) ws = [];
+  if (INVENTADO.test(ws.map((w) => w.w).join(' ')) && ws.length < 8 || esRelleno(ws)) ws = [];
   const s = sinBucles(ws);
   // se ha quedado en bucle: lo que falta se escucha otra vez, aparte
   if (s.desde !== undefined && !otraVez && b - s.desde > 1) return [...s.ws, ...await oir(t, x, Math.max(a, s.desde - 0.1), b, true)];

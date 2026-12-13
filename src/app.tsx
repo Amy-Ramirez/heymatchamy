@@ -20,7 +20,7 @@ import { Pistas, EditarPlano, EditarRotulo, nuevoTexto, conRotulos, quitarVideo,
 import { rotulosDe, normalizar, rotulosPorDefecto } from './lib/rotulos';
 import { aplicarSugerencia, sugerir } from './lib/sugerencias';
 import { mezclar, decodificar, MUSICA0 } from './lib/audio';
-import { revisarCierre, transcribir } from './lib/ai';
+import { esDeRed, explicar, revisarCierre, transcribir } from './lib/ai';
 import { acabarSubs, guardarPendiente, modoLimpio, pedirSubsLimpio, subsPendientes, type Pendiente } from './lib/subslimpio';
 import { exportar } from './lib/export';
 import { W, H, recuadrosDe, CENTRO_ROTULO, dibujarPortada, escenaEn, estiloSubs, SUBS0, Y_SUBS } from './lib/render';
@@ -110,10 +110,14 @@ function PantSubs({ pend, listo }: { pend: Pendiente; listo: (aviso?: string) =>
         : intentos > 1 ? 'Como el iPhone se quedó sin memoria, los he puesto con el modo ligero (se equivoca más): repasa el texto de los subtítulos.' : undefined);
     })().catch(async (e) => {
       localStorage.removeItem(DESCARGANDO);
-      const m = (e as Error).message;
+      console.error('[subtítulos]', e);
+      // sin memoria (sin llegar a cerrarse): otra vez desde cero, con el transcriptor que gasta menos
+      const intentos = subsPendientes()?.intentos ?? 1;
+      if (!esDeRed(e) && intentos < 2) { guardarPendiente({ ...pend, intentos: 1 }); location.reload(); return; }
+      const m = explicar(e);
       await actualizarProyecto(pend.pid, (q) => { for (const x of q.tomas ?? []) if (!x.dicho) x.fallo = m; }).catch(() => {});
       acabarSubs();
-      listo(`No he podido poner los subtítulos (${m}).`);
+      listo(`No he podido poner los subtítulos. ${m}`);
     });
   }, []);
   return (
@@ -146,7 +150,7 @@ function Inicio({ abrir, nuevo, editado, ajustes: irAjustes }: { abrir: (p: Proj
       </div>}
       <button class="btn grande" onClick={nuevo}>＋ Nuevo vídeo</button>
       <button class="btn sec" onClick={editado}>📼 Ya tengo el vídeo editado <small class="suave">(solo pegatinas, subtítulos y portada)</small></button>
-      <ol class="pasos-inicio"><li>Sube los vídeos de la cafetería</li><li>Toca lo que pediste y qué te pareció (o cuéntamelo en una nota de voz)</li><li>Ya sale terminado: si quieres, graba tu voz (entera o por partes)</li><li>Descarga el vídeo y la portada, y dalo por terminado</li></ol>
+      <ol class="pasos-inicio"><li>Sube los vídeos de la cafetería</li><li>Toca lo que pediste y qué te pareció</li><li>Ya sale terminado: si quieres, graba tu voz (entera o por partes)</li><li>Descarga el vídeo y la portada, y dalo por terminado</li></ol>
       <button class="btn sec" onClick={() => setTips(!tips)}>📋 Qué grabar en cada cafetería</button>
       {tips && <ListaPlanos />}
       {ranking.length > 1 && <>
@@ -1225,7 +1229,7 @@ function PanelVoz({ p, t, cambiar, vozRef, tomasRef, player, setGrab, verVideo }
     } catch (e) {
       const msg = (e as Error).message;
       await escribirEn(p.id, (q) => { for (const x of q.tomas ?? []) if (!x.dicho && archivos.includes(x.archivo)) x.fallo = msg; });
-      setEstado(`No he podido poner los subtítulos (${msg}).`);
+      setEstado(`No he podido poner los subtítulos. ${explicar(e)}`);
     } finally { escuchandoVoz = false; setEscuchando(false); }
   }
   useEffect(() => () => { parar.current(); cancelar.current(); }, []);
@@ -1474,7 +1478,7 @@ function PanelSubsEditado({ p, t, cambiar, blobs, player }: { p: Project; t: num
       const ws = await transcribir(mono, setEstado);
       await cambiar((q) => { q.palabras = corregirSubs(recortarSubs(ws, q.segments), nombresDe(q)); });
       setEstado(ws.length ? '✅ Subtítulos puestos. Repasa el texto de abajo por si hay que corregir algo.' : 'No he oído palabras en tu vídeo.');
-    } catch (e) { setEstado('No he podido: ' + (e as Error).message); } finally { setOcupado(false); }
+    } catch (e) { setEstado('No he podido poner los subtítulos. ' + explicar(e)); } finally { setOcupado(false); }
   }
   return (
     <div>
