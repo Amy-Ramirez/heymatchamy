@@ -7,6 +7,7 @@ import { cargarIntro, clic, ding } from './intro';
 import { CLICS_INTRO, INTRO, tiemposLugar } from './serie';
 import { rangoRotulo, rotulosDe } from './rotulos';
 import { cubiertos, palabrasVoz } from './voz';
+import { archivoDe, desdeDe } from './cortes';
 
 export const MUSICA0: Musica = { on: true, estilo: 'lofi', semilla: 1, vol: 1 };
 
@@ -66,18 +67,23 @@ export async function mezclar(
   const salida = off.createDynamicsCompressor();
   salida.threshold.value = -2; salida.knee.value = 2; salida.ratio.value = 20; salida.attack.value = 0.002; salida.release.value = 0.12;
   salida.connect(off.destination);
+  // las tomas de un mismo vídeo comparten archivo: se abre una vez
+  const clips = new Map(p.clips.map((c) => [c.id, c]));
+  const llave = (id: string) => { const c = clips.get(id); return c ? archivoDe(c) : id; };
   const abiertos = new Map<string, Abierto>();
   const ultimo = new Map<string, number>();
-  p.segments.forEach((s, k) => ultimo.set(s.clipId, k));
+  p.segments.forEach((s, k) => ultimo.set(llave(s.clipId), k));
   let t = 0;
   for (const [si, s] of p.segments.entries()) {
     const lento = Math.abs(s.speed - 1) > 0.05;
     if (s.clipVol > 0 && !lento) {
       const b = blobs.get(s.clipId);
       if (b) {
-        let a = abiertos.get(s.clipId);
-        if (!a) { a = await abrir(b); abiertos.set(s.clipId, a); }
-        const buf = await audioClip(a, s.start, s.start + s.dur);
+        let a = abiertos.get(llave(s.clipId));
+        if (!a) { a = await abrir(b); abiertos.set(llave(s.clipId), a); }
+        const c = clips.get(s.clipId), d = desdeDe(c);
+        // el sonido de su toma, sin pasarse al de la toma de después
+        const buf = await audioClip(a, d + s.start, Math.min(d + s.start + s.dur, c ? d + c.dur : Infinity));
         if (buf) {
           const n = off.createBufferSource();
           n.buffer = buf;
@@ -93,7 +99,7 @@ export async function mezclar(
       }
     }
     t += s.dur;
-    if (ultimo.get(s.clipId) === si) { abiertos.get(s.clipId)?.input.dispose?.(); abiertos.delete(s.clipId); }
+    if (ultimo.get(llave(s.clipId)) === si) { abiertos.get(llave(s.clipId))?.input.dispose?.(); abiertos.delete(llave(s.clipId)); }
   }
   for (const a of abiertos.values()) a.input.dispose?.();
 

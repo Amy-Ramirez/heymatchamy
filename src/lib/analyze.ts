@@ -3,6 +3,7 @@ import { abrir, fotogramas, fotogramasClave, audioMono } from './media';
 import { clasificar, type Progreso } from './ai';
 import type { ClipInfo, FrameInfo, AudioWin } from '../types';
 import { caraEn } from './caras';
+import { buscarCortes, partirClip, tramosDe } from './cortes';
 
 function rasgosImagen(c: HTMLCanvasElement, prev: Uint8ClampedArray | null) {
   const ctx = c.getContext('2d', { willReadFrequently: true }) as CanvasRenderingContext2D;
@@ -54,12 +55,12 @@ function rasgosImagen(c: HTMLCanvasElement, prev: Uint8ClampedArray | null) {
   };
 }
 
-function miniatura(c: HTMLCanvasElement): string {
+export function miniatura(c: HTMLCanvasElement | OffscreenCanvas): string {
   const t = document.createElement('canvas');
   t.width = 90; t.height = 160;
   const x = t.getContext('2d')!;
   const s = Math.max(90 / c.width, 160 / c.height);
-  x.drawImage(c, (90 - c.width * s) / 2, (160 - c.height * s) / 2, c.width * s, c.height * s);
+  x.drawImage(c as CanvasImageSource, (90 - c.width * s) / 2, (160 - c.height * s) / 2, c.width * s, c.height * s);
   return t.toDataURL('image/jpeg', 0.6);
 }
 
@@ -77,13 +78,26 @@ function pesoGrupo(g: string, f: FrameInfo): number {
   }
 }
 
-export async function analizarClip(id: string, name: string, blob: Blob, p?: Progreso): Promise<ClipInfo> {
+/**
+ * Analiza un vídeo. Si trae varias tomas dentro (cortes de imagen), devuelve un clip por toma
+ * (todos con el mismo archivo), para que ningún plano del montaje cambie de imagen a mitad.
+ */
+export async function analizarClip(id: string, name: string, blob: Blob, p?: Progreso, partir = true): Promise<ClipInfo[]> {
   const a = await abrir(blob);
   const t0 = performance.now();
-  // un fotograma cada ~1,5 s (3–10): suficiente para saber qué pasa en cada momento del clip
+  let tramos: [number, number][] = [[0, a.dur]];
+  if (partir) {
+    try { p?.(`${name}: buscando cortes`); tramos = tramosDe(await buscarCortes(a), a.dur); }
+    catch (e) { console.warn('[cortes]', name, e); }
+  }
+  const varias = tramos.length > 1 || tramos[0][0] > 0.01;
+  const tramoDe = (t: number) => Math.max(0, tramos.findIndex(([x, y]) => t >= x - 0.02 && t <= y + 0.02));
+  // un fotograma cada ~1,5 s (3–10): suficiente para saber qué pasa en cada momento del clip; con varias tomas, en cada una
   const n = Math.max(3, Math.min(10, Math.round(a.dur / 1.5)));
-  const tiempos = Array.from({ length: n }, (_, i) => Math.min(a.dur - 0.05, (i + 0.5) * a.dur / n));
-  let lista: { t: number; c: HTMLCanvasElement; mov?: number }[] | null = await fotogramasClave(a, tiempos);
+  const tiempos = !varias ? Array.from({ length: n }, (_, i) => Math.min(a.dur - 0.05, (i + 0.5) * a.dur / n))
+    : tramos.flatMap(([x, y]) => { const k = Math.max(1, Math.min(8, Math.round((y - x) / 1.5))); return Array.from({ length: k }, (_, i) => +(x + (i + 0.5) * (y - x) / k).toFixed(3)); });
+  // con varias tomas, los fotogramas exactos (el fotograma clave más cercano podría ser de la toma de antes)
+  let lista: { t: number; c: HTMLCanvasElement; mov?: number }[] | null = varias ? null : await fotogramasClave(a, tiempos);
   if (!lista) {
     lista = [];
     let i = 0;
@@ -100,7 +114,10 @@ export async function analizarClip(id: string, name: string, blob: Blob, p?: Pro
   const frames: FrameInfo[] = [];
   const hsl: ({ h: number; s: number; l: number; n: number } | null)[] = [];
   let prev: Uint8ClampedArray | null = null;
+  let tramoPrev = -1;
   for (const { t, c } of lista) {
+    // el movimiento se mide dentro de cada toma (el salto de un corte no es movimiento)
+    if (tramoDe(t) !== tramoPrev) { prev = null; tramoPrev = tramoDe(t); }
     const r = rasgosImagen(c, prev);
     prev = new Uint8ClampedArray(r.data);
     hsl.push(r.hsl);
@@ -113,6 +130,8 @@ export async function analizarClip(id: string, name: string, blob: Blob, p?: Pro
   }
   const mitad = lista[Math.floor(lista.length / 2)]?.c;
   const thumb = mitad ? miniatura(mitad) : '';
+  // la miniatura de cada toma: su fotograma del medio
+  const thumbs = tramos.map((_, k) => { const de = lista!.filter((x) => tramoDe(x.t) === k); const c = de[Math.floor(de.length / 2)]?.c; return c ? miniatura(c) : thumb; });
   const t1 = performance.now();
   p?.(`${name}: reconociendo ${frames.length} planos`);
   const res = await clasificar(lista.map((x) => x.c));
@@ -154,5 +173,8 @@ export async function analizarClip(id: string, name: string, blob: Blob, p?: Pro
   }
   a.input.dispose?.();
   console.info(`[analisis] ${name}: ${a.dur.toFixed(1)}s, ${frames.length} fotogramas · decodificar ${(t1 - t0).toFixed(0)} ms · CLIP ${(t2 - t1).toFixed(0)} ms · audio ${(performance.now() - t2).toFixed(0)} ms`);
-  return { id, name, dur: a.dur, w: a.w, h: a.h, hasAudio: a.hasAudio, thumb, frames, audio, rasgos, peso, verde };
+  const info: ClipInfo = { id, name, dur: a.dur, w: a.w, h: a.h, hasAudio: a.hasAudio, thumb, frames, audio, rasgos, peso, verde };
+  if (!partir) return [info];
+  if (varias) console.info(`[cortes] ${name}: ${tramos.length} tomas`, tramos);
+  return partirClip(info, tramos, thumbs);
 }

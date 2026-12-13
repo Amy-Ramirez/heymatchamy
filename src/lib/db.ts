@@ -57,6 +57,17 @@ export function actualizarProyecto(id: string, fn: (p: Project) => void): Promis
   return r;
 }
 
-export const guardarArchivo = (clave: string, b: Blob) => tx('archivos', 'readwrite', (s) => s.put(b, clave));
-export const cargarArchivo = (clave: string) => tx<Blob | undefined>('archivos', 'readonly', (s) => s.get(clave));
+export async function guardarArchivo(clave: string, b: Blob) {
+  try { return await tx('archivos', 'readwrite', (s) => s.put(b, clave)); }
+  catch (e) {
+    // Safari a veces no deja guardar un archivo tal cual («Error preparing Blob/File data»): se guarda su contenido
+    console.warn('[guardar] como datos', e);
+    const datos = { datos: await b.arrayBuffer(), tipo: b.type };
+    return tx('archivos', 'readwrite', (s) => s.put(datos, clave));
+  }
+}
+export async function cargarArchivo(clave: string): Promise<Blob | undefined> {
+  const r = await tx<Blob | { datos: ArrayBuffer; tipo: string } | undefined>('archivos', 'readonly', (s) => s.get(clave));
+  return r && !(r instanceof Blob) && 'datos' in r ? new Blob([r.datos], { type: r.tipo }) : r as Blob | undefined;
+}
 export const borrarArchivo = (clave: string) => tx('archivos', 'readwrite', (s) => s.delete(clave));

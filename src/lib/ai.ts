@@ -7,6 +7,7 @@ import textEmb from './clip-text.json';
 import rasgosEmb from './clip-rasgos.json';
 import type { Cat, Word } from '../types';
 import { INVENTADO, SR, esRelleno, sinBucles, trozosDeVoz } from './oido';
+import { ErrorNube, hayNube, transcribirNube } from './nube';
 
 env.allowLocalModels = false;
 env.useBrowserCache = true;
@@ -154,6 +155,7 @@ export const esDeMemoria = (e: unknown) => /memory|memoria|allocation|abort|Rang
 
 /** El error explicado (para que se entienda qué ha pasado y qué hacer). */
 export function explicar(e: unknown): string {
+  if (e instanceof ErrorNube) return e.message;
   const m = String((e as Error)?.message ?? e);
   if (esDeRed(e)) return 'Se ha cortado la conexión mientras descargaba el transcriptor. Conéctate a una wifi y dale otra vez (lo ya descargado no se vuelve a bajar).';
   if (esDeMemoria(e)) return 'El móvil se ha quedado sin memoria. Cierra las otras apps y dale otra vez.';
@@ -170,6 +172,12 @@ export async function transcribir(audio16k: Float32Array, p?: Progreso, ligero =
  * Al acabar lo suelta: en el iPhone la memoria es justa.
  */
 export async function transcribirVarios(audios: Float32Array[], p?: Progreso, ligero = false): Promise<Word[][]> {
+  // con Groq conectado: en sus servidores (mejor y sin gastar memoria del móvil)
+  if (hayNube()) {
+    const res: Word[][] = [];
+    for (const [i, x] of audios.entries()) res.push(await transcribirNube(x, (m, f) => p?.(audios.length > 1 ? `${m} (${i + 1} de ${audios.length})` : m, (i + (f ?? 0)) / audios.length)));
+    return res;
+  }
   revisarCierre();
   // marca «escuchando»: así se sabe si el iPhone cierra la app a mitad
   localStorage.setItem(EN_CURSO, String(Date.now()));

@@ -6,6 +6,7 @@ import { abrir, type Abierto } from './media';
 import { W, H, dibujarPlano, dibujarCapas, grupos, dibujarPortada } from './render';
 import { palabrasDe } from './voz';
 import { duracionTotal } from './autoedit';
+import { archivoDe, desdeDe } from './cortes';
 
 export const FPS = 30;
 
@@ -28,10 +29,13 @@ export async function exportar(
   const total = duracionTotal(p.segments);
   const nTotal = Math.round(total * FPS);
   const gs = grupos(palabrasDe(p));
+  // las tomas de un mismo vídeo comparten archivo: se abre una vez
+  const clips = new Map(p.clips.map((c) => [c.id, c]));
+  const llave = (id: string) => { const c = clips.get(id); return c ? archivoDe(c) : id; };
   const abiertos = new Map<string, Abierto>();
   // cada vídeo se cierra en cuanto deja de hacer falta (con 26 clips abiertos el iPhone se queda sin memoria)
   const ultimo = new Map<string, number>();
-  p.segments.forEach((s, k) => ultimo.set(s.clipId, k));
+  p.segments.forEach((s, k) => ultimo.set(llave(s.clipId), k));
   // último fotograma bueno: si un instante no se puede leer, se repite (nunca negro ni textos encima de textos)
   const base = document.createElement('canvas');
   base.width = W; base.height = H;
@@ -42,14 +46,17 @@ export async function exportar(
   for (const [si, s] of p.segments.entries()) {
     const b = blobs.get(s.clipId);
     if (!b) { t0 += s.dur; continue; }
-    let a = abiertos.get(s.clipId);
-    if (!a) { a = await abrir(b); abiertos.set(s.clipId, a); }
+    const k0 = llave(s.clipId);
+    let a = abiertos.get(k0);
+    if (!a) { a = await abrir(b); abiertos.set(k0, a); }
     const ancho = Math.min(a.w, 1440);
+    // dónde empieza la toma en su archivo; nunca se pasa a la toma de después (se queda en su último fotograma)
+    const c = clips.get(s.clipId), d = desdeDe(c), finToma = c ? d + c.dur - 0.04 : Infinity;
     const sink = new CanvasSink(a.video, { width: ancho, poolSize: 2 });
     const fin = Math.round((t0 + s.dur) * FPS);
     const n0 = n;
     const tiempos: number[] = [];
-    for (let k = n0; k < fin; k++) tiempos.push(Math.min(a.dur - 0.02, s.start + (k / FPS - t0) * s.speed));
+    for (let k = n0; k < fin; k++) tiempos.push(Math.min(a.dur - 0.02, finToma, d + s.start + (k / FPS - t0) * s.speed));
     let k = 0;
     for await (const wc of sink.canvasesAtTimestamps(tiempos)) {
       const t = (n0 + k) / FPS;
@@ -65,7 +72,7 @@ export async function exportar(
     }
     t0 += s.dur;
     n = Math.max(n, fin);
-    if (ultimo.get(s.clipId) === si) { a.input.dispose?.(); abiertos.delete(s.clipId); }
+    if (ultimo.get(k0) === si) { a.input.dispose?.(); abiertos.delete(k0); }
   }
   for (const a of abiertos.values()) a.input.dispose?.();
   // la portada, un instante al final: así puedes elegirla como portada en TikTok
@@ -75,7 +82,7 @@ export async function exportar(
     const a = await abrir(bp);
     try {
       const sink = new CanvasSink(a.video, { width: Math.min(a.w, 1440), poolSize: 1 });
-      for await (const wc of sink.canvasesAtTimestamps([Math.min(a.dur - 0.05, po.t)])) {
+      for await (const wc of sink.canvasesAtTimestamps([Math.min(a.dur - 0.05, desdeDe(clips.get(po.clipId)) + po.t)])) {
         if (wc) dibujarPortada(ctx, wc.canvas as CanvasImageSource, wc.canvas.width, wc.canvas.height, p, po.titulo ?? p.info.lugar,
           p.segments.find((s) => s.clipId === po.clipId)?.sujeto);
       }

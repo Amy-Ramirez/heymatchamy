@@ -20,9 +20,13 @@ import { Pistas, EditarPlano, EditarRotulo, nuevoTexto, conRotulos, quitarVideo,
 import { rotulosDe, normalizar, rotulosPorDefecto } from './lib/rotulos';
 import { aplicarSugerencia, sugerir } from './lib/sugerencias';
 import { mezclar, decodificar, MUSICA0 } from './lib/audio';
-import { esDeRed, explicar, revisarCierre, transcribir } from './lib/ai';
+import { esIOS, explicar, revisarCierre, transcribir } from './lib/ai';
+import { claveGroq, guardarClaveGroq, hayNube, probarClave } from './lib/nube';
 import { acabarSubs, guardarPendiente, modoLimpio, pedirSubsLimpio, subsPendientes, type Pendiente } from './lib/subslimpio';
 import { exportar } from './lib/export';
+import { archivoDe, buscarCortes, desdeDe, nVideos, partirClip, ponerTomas, tramosDe } from './lib/cortes';
+import { miniatura } from './lib/analyze';
+import { abrir, fotogramas } from './lib/media';
 import { W, H, recuadrosDe, CENTRO_ROTULO, dibujarPortada, escenaEn, estiloSubs, SUBS0, Y_SUBS } from './lib/render';
 
 type Pantalla = { k: 'inicio' } | { k: 'nuevo'; id?: string } | { k: 'montando'; id: string } | { k: 'editor'; id: string; inicio?: InicioEditor } | { k: 'ajustes' }
@@ -51,7 +55,7 @@ export function App() {
   if (pant.k === 'inicio') return <Inicio abrir={(p) => setPant(p.analizado ? { k: 'editor', id: p.id } : p.modo === 'editado' ? { k: 'preparando', id: p.id } : { k: 'nuevo', id: p.id })}
     nuevo={() => setPant({ k: 'nuevo' })} editado={() => setPant({ k: 'editado' })} ajustes={() => setPant({ k: 'ajustes' })} />;
   if (pant.k === 'editado') return <NuevoEditado volver={() => setPant({ k: 'inicio' })} preparar={(id) => setPant({ k: 'preparando', id })} />;
-  if (pant.k === 'preparando') return <PreparandoEditado id={pant.id} listo={() => setPant({ k: 'editor', id: pant.id })} volver={() => setPant({ k: 'inicio' })} />;
+  if (pant.k === 'preparando') return <PreparandoEditado id={pant.id} listo={(inicio) => setPant({ k: 'editor', id: pant.id, inicio })} volver={() => setPant({ k: 'inicio' })} />;
   if (pant.k === 'ajustes') return <PantAjustes volver={() => setPant({ k: 'inicio' })} />;
   if (pant.k === 'nuevo') return <Nuevo id={pant.id} volver={() => setPant({ k: 'inicio' })} montar={(id) => setPant({ k: 'montando', id })} />;
   if (pant.k === 'montando') return <Montando id={pant.id} listo={() => setPant({ k: 'editor', id: pant.id })} volver={() => setPant({ k: 'nuevo', id: pant.id })} />;
@@ -67,59 +71,71 @@ const DESCARGANDO = 'subsDescargando';
 function PantSubs({ pend, listo }: { pend: Pendiente; listo: (aviso?: string) => void }) {
   const [msg, setMsg] = useState('Preparando…');
   const [frac, setFrac] = useState<number | undefined>();
+  const [caida, setCaida] = useState(false);
+  const [nube, setNube] = useState(hayNube());
   useEffect(() => {
-    // si la app se cerró mientras descargaba el transcriptor (no por memoria), ese intento no cuenta
-    const descargando = !!localStorage.getItem(DESCARGANDO);
     localStorage.removeItem(DESCARGANDO);
+    revisarCierre();
+    // Se cerró a mitad (en el iPhone, por falta de memoria). No se vuelve a intentar solo:
+    // se cerraría otra vez y Safari diría «se ha producido un problema repetidamente».
+    if (pend.intentos >= 1 && !hayNube()) setCaida(true);
+    else correr();
+  }, []);
+  function correr() {
+    setCaida(false);
     const prog = (m: string, f?: number) => {
       if (m.startsWith('Descargando')) localStorage.setItem(DESCARGANDO, '1'); else localStorage.removeItem(DESCARGANDO);
       setMsg(m); setFrac(f);
     };
+    // en el iPhone, el transcriptor que gasta menos memoria (con el bueno, iOS cierra la app)
+    const ligero = esIOS;
     (async () => {
-      revisarCierre();
-      const intentos = descargando ? Math.max(1, pend.intentos) : pend.intentos + 1;
+      const intentos = pend.intentos + 1;
       guardarPendiente({ ...pend, intentos });
       const pr = await cargarProyecto(pend.pid);
       if (!pr) { acabarSubs(); return listo(); }
       // vídeo ya editado: se escucha el sonido del propio vídeo
       if (pr.modo === 'editado') {
-        if (intentos > 2) { acabarSubs(); return listo('El iPhone ha cerrado la app dos veces escuchando tu vídeo (le falta memoria). Cierra las otras apps y dale otra vez a «Volver a escuchar el vídeo».'); }
         const b = pr.clips[0] && await cargarArchivo(`${pend.pid}/${pr.clips[0].id}`);
         if (!b) { acabarSubs(); return listo('No encuentro tu vídeo para ponerle subtítulos.'); }
         setMsg('Sacando el sonido de tu vídeo…');
         const mono = await sonidoDe(b);
         if (!mono) { acabarSubs(); return listo('Tu vídeo no tiene sonido: no hay voz que poner en subtítulos.'); }
-        const ws = await transcribir(mono, prog, intentos > 1);
+        const ws = await transcribir(mono, prog, ligero);
         await actualizarProyecto(pend.pid, (q) => { q.palabras = corregirSubs(recortarSubs(ws, q.segments), nombresDe(q)); q.subsOn = true; });
         acabarSubs();
-        return listo(!ws.length ? 'No he oído palabras en tu vídeo.' : intentos > 1 ? 'Como el iPhone se quedó sin memoria, los he puesto con el modo ligero (se equivoca más): repasa el texto en «Todos los subtítulos».' : undefined);
+        return listo(!ws.length ? 'No he oído palabras en tu vídeo.' : ligero && !hayNube() ? 'Subtítulos puestos con el transcriptor del móvil (se equivoca más que Groq): repasa el texto en «Todos los subtítulos».' : undefined);
       }
       // tu voz: todas las grabaciones de una vez
       const archivos = archivosSinSubs(pr, pend.todas);
-      if (intentos > 2) {
-        await actualizarProyecto(pend.pid, (q) => { for (const x of q.tomas ?? []) if (!x.dicho) x.fallo = 'el iPhone se quedó sin memoria'; });
-        acabarSubs();
-        return listo('El iPhone ha cerrado la app dos veces al poner los subtítulos (le falta memoria). Cierra las otras apps y dale otra vez a «🔤 Generar subtítulos».');
-      }
-      const dichos = await escucharTomas(pend.pid, archivos, prog, intentos > 1);
+      const dichos = await escucharTomas(pend.pid, archivos, prog, ligero);
       await actualizarProyecto(pend.pid, (q) => ponerDicho(q, dichos));
       acabarSubs();
       const n = [...dichos.values()].reduce((s, x) => s + x.length, 0);
       listo(archivos.length && !dichos.size ? 'No he encontrado lo que grabaste para ponerle subtítulos.'
         : archivos.length && !n ? 'No he oído palabras en lo que has grabado.'
-        : intentos > 1 ? 'Como el iPhone se quedó sin memoria, los he puesto con el modo ligero (se equivoca más): repasa el texto de los subtítulos.' : undefined);
+        : ligero && !hayNube() ? 'Subtítulos puestos con el transcriptor del móvil (se equivoca más que Groq): repásalos.' : undefined);
     })().catch(async (e) => {
       localStorage.removeItem(DESCARGANDO);
       console.error('[subtítulos]', e);
-      // sin memoria (sin llegar a cerrarse): otra vez desde cero, con el transcriptor que gasta menos
-      const intentos = subsPendientes()?.intentos ?? 1;
-      if (!esDeRed(e) && intentos < 2) { guardarPendiente({ ...pend, intentos: 1 }); location.reload(); return; }
       const m = explicar(e);
       await actualizarProyecto(pend.pid, (q) => { for (const x of q.tomas ?? []) if (!x.dicho) x.fallo = m; }).catch(() => {});
       acabarSubs();
       listo(`No he podido poner los subtítulos. ${m}`);
     });
-  }, []);
+  }
+  if (caida) return (
+    <div class="pant centro">
+      <div class="tarjeta subs-limpio">
+        <h3>😵 El iPhone ha cerrado la app</h3>
+        <p>Se ha quedado sin memoria escuchando tu voz. Tu vídeo está bien guardado.</p>
+        {!nube && <SinNube cambio={() => setNube(hayNube())} />}
+        {nube && <button class="btn" onClick={() => correr()}>🔤 Poner los subtítulos ahora</button>}
+        {!nube && <button class="btn sec" onClick={() => correr()}>Intentarlo otra vez sin Groq (puede volver a cerrarse)</button>}
+        <button class="btn sec" onClick={() => { acabarSubs(); listo(); }}>Volver a mi vídeo sin subtítulos</button>
+      </div>
+    </div>
+  );
   return (
     <div class="pant centro">
       <div class="tarjeta subs-limpio">
@@ -164,7 +180,7 @@ function Inicio({ abrir, nuevo, editado, ajustes: irAjustes }: { abrir: (p: Proj
           const falta = (p.pendientes?.length ?? 0);
           const sub = p.analizado
             ? `Día ${diaDe(p)} · ${new Date(p.creado).toLocaleDateString('es-ES')}${p.info.nota ? ' · ' + p.info.nota : ''}${p.terminado ? ' · ✅ terminado' : p.finalCreado ? ' · descargado' : ''}${p.modo === 'editado' ? ' · ya editado' : ''}`
-            : falta ? `Sin terminar · ${p.clips.length} de ${p.clips.length + falta} vídeos analizados · toca para seguir` : 'Sin terminar · toca para seguir';
+            : falta ? `Sin terminar · ${nVideos(p)} de ${nVideos(p) + falta} vídeos analizados · toca para seguir` : 'Sin terminar · toca para seguir';
           return (
             <div class="item" key={p.id}>
               <div class="item-main" onClick={async () => abrir(await recuperar(p))}>
@@ -222,6 +238,10 @@ function PantAjustes({ volver }: { volver: () => void }) {
     <div class="pant">
       <button class="volver" onClick={volver}>‹ Volver</button>
       <h1>Ajustes</h1>
+      <div class="tarjeta">
+        <h3>✍️ Subtítulos con Groq</h3>
+        <ConfigGroq />
+      </div>
       <div class="tarjeta">
         <h3>🔊 Sonido de la cafetería</h3>
         <p class="suave">Lo que se oye de fondo en tus clips (la música y el ruido del sitio) en los vídeos nuevos. La preparación del matcha suena un poco más (el batidor engancha).</p>
@@ -291,7 +311,7 @@ function Nuevo({ id, volver, montar: irMontar }: { id?: string; volver: () => vo
   const [p, setP] = useState<Project | null>(null);
   const [info, setInfo] = useState<Info>(INFO0(2));
   const [est, setEst] = useState<Estado | null>(null);
-  const [recorte, setRecorte] = useState<{ blob: Blob; clipId: string; inicial?: { start: number; dur: number } } | null>(null);
+  const [recorte, setRecorte] = useState<{ blob: Blob; clipId: string; desde?: number; largo?: number; inicial?: { start: number; dur: number } } | null>(null);
   const infoRef = useRef(info); infoRef.current = info;
   const autoRef = useRef<Project['auto']>({});
 
@@ -360,8 +380,9 @@ function Nuevo({ id, volver, montar: irMontar }: { id?: string; volver: () => vo
   }
 
   async function elegirGraciosaDe(clipId: string) {
-    const b = await cargarArchivo(`${pid}/${clipId}`);
-    if (b) setRecorte({ blob: b, clipId, inicial: p?.graciosa?.clipId === clipId ? p.graciosa : undefined });
+    const c = p?.clips.find((x) => x.id === clipId);
+    const b = await cargarArchivo(`${pid}/${c ? archivoDe(c) : clipId}`);
+    if (b) setRecorte({ blob: b, clipId, desde: desdeDe(c), largo: c?.dur, inicial: p?.graciosa?.clipId === clipId ? p.graciosa : undefined });
   }
 
 
@@ -373,8 +394,8 @@ function Nuevo({ id, volver, montar: irMontar }: { id?: string; volver: () => vo
   }
 
   const analizados = p?.clips.filter((c) => !c.soloGraciosa) ?? [];
-  const total = (p?.clips.length ?? 0) + (p?.fallidos?.length ?? 0) + (p?.pendientes?.length ?? 0);
-  const hechos = (p?.clips.length ?? 0) + (p?.fallidos?.length ?? 0);
+  const total = (p ? nVideos(p) : 0) + (p?.fallidos?.length ?? 0) + (p?.pendientes?.length ?? 0);
+  const hechos = (p ? nVideos(p) : 0) + (p?.fallidos?.length ?? 0);
   const trabajando = !!pid && (est?.activo || hechos < total);
   const auto = (k: keyof Info) => !!info[k] && autoRef.current?.[k] === info[k];
   const graciosa = p?.graciosa;
@@ -415,7 +436,7 @@ function Nuevo({ id, volver, montar: irMontar }: { id?: string; volver: () => vo
       {pid && total > 0 && (
         <div class="tarjeta progreso">
           <div class="barra"><div style={{ width: `${Math.round((hechos / Math.max(1, total)) * 100)}%` }} /></div>
-          <small class="suave">{trabajando ? (est?.msg || 'Preparando…') : `✅ ${analizados.length} vídeos listos`}{p?.fallidos?.length ? ` · ${p.fallidos.length} no se pudieron leer (vuelve a añadirlos)` : ''}</small>
+          <small class="suave">{trabajando ? (est?.msg || 'Preparando…') : `✅ ${new Set(analizados.map(archivoDe)).size} vídeos listos`}{p?.fallidos?.length ? ` · ${p.fallidos.length} no se pudieron leer (vuelve a añadirlos)` : ''}</small>
           {analizados.length > 0 && <div class="galeria peque">{analizados.map((c) => <img src={c.thumb} title={c.name} />)}</div>}
         </div>
       )}
@@ -474,7 +495,7 @@ function Nuevo({ id, volver, montar: irMontar }: { id?: string; volver: () => vo
       <button class="btn grande" disabled={!pid || !total} onClick={() => pid && irMontar(pid)}>✨ Montar mi vídeo</button>
       {trabajando && <p class="pie">Si le das ya, termino de preparar los vídeos y lo monto. No bloquees el móvil mientras tanto.</p>}
       <p class="pie">La primera vez descarga unos 150 MB de "cerebro" (mejor con wifi). Luego queda guardado.</p>
-      {recorte && pid && <Recortador blob={recorte.blob} inicial={recorte.inicial} cancelar={() => setRecorte(null)}
+      {recorte && pid && <Recortador blob={recorte.blob} desde={recorte.desde} largo={recorte.largo} inicial={recorte.inicial} cancelar={() => setRecorte(null)}
         listo={(start, dur) => { const g = { clipId: recorte.clipId, start, dur }; setRecorte(null); actualizarProyecto(pid, (q) => { q.graciosa = g; }).then((q) => q && setP(q)); }} />}
     </div>
   );
@@ -485,7 +506,8 @@ function Campo({ l, v, on, ph, auto }: { l: string; v: string; on: (v: string) =
 }
 
 /** Para elegir los segundos exactos de la parte graciosa. */
-function Recortador({ blob, inicial, listo, cancelar }: { blob: Blob; inicial?: { start: number; dur: number }; listo: (start: number, dur: number) => void; cancelar: () => void }) {
+/** Elegir unos segundos de un vídeo (o de una de sus tomas: `desde` y `largo` en el archivo); los tiempos van desde el principio de la toma. */
+function Recortador({ blob, inicial, listo, cancelar, desde = 0, largo }: { blob: Blob; inicial?: { start: number; dur: number }; listo: (start: number, dur: number) => void; cancelar: () => void; desde?: number; largo?: number }) {
   const v = useRef<HTMLVideoElement>(null);
   const [url] = useState(() => URL.createObjectURL(blob));
   const [dur, setDur] = useState(0);
@@ -495,27 +517,27 @@ function Recortador({ blob, inicial, listo, cancelar }: { blob: Blob; inicial?: 
   useEffect(() => () => URL.revokeObjectURL(url), [url]);
   const MAX = 10;
   function cargado() {
-    const d = v.current!.duration || 0;
+    const d = largo ?? Math.max(0, (v.current!.duration || 0) - desde);
     setDur(d);
-    if (!inicial) { const ini = Math.max(0, d - Math.min(3, d)); setA(ini); setB(d); if (v.current) v.current.currentTime = ini; }
-    else if (v.current) v.current.currentTime = inicial.start;
+    if (!inicial) { const ini = Math.max(0, d - Math.min(3, d)); setA(ini); setB(d); if (v.current) v.current.currentTime = desde + ini; }
+    else if (v.current) v.current.currentTime = desde + inicial.start;
   }
   function mover(k: 'a' | 'b', x: number) {
-    if (k === 'a') { const na = Math.min(x, b - 0.5); setA(na); if (b - na > MAX) setB(na + MAX); if (v.current) v.current.currentTime = na; }
-    else { const nb = Math.max(x, a + 0.5); setB(nb); if (nb - a > MAX) setA(nb - MAX); if (v.current) v.current.currentTime = nb; }
+    if (k === 'a') { const na = Math.min(x, b - 0.5); setA(na); if (b - na > MAX) setB(na + MAX); if (v.current) v.current.currentTime = desde + na; }
+    else { const nb = Math.max(x, a + 0.5); setB(nb); if (nb - a > MAX) setA(nb - MAX); if (v.current) v.current.currentTime = desde + nb; }
     v.current?.pause(); setViendo(false);
   }
   function ver() {
     const x = v.current!;
     if (viendo) { x.pause(); setViendo(false); return; }
-    x.currentTime = a; x.muted = false; x.play(); setViendo(true);
+    x.currentTime = desde + a; x.muted = false; x.play(); setViendo(true);
   }
   return (
     <div class="modal">
       <div class="modal-caja">
         <h3>✂️ Recorta la parte graciosa</h3>
         <video ref={v} src={url} playsInline preload="auto" class="recorte" onLoadedMetadata={cargado}
-          onTimeUpdate={() => { const x = v.current!; if (viendo && x.currentTime >= b) { x.pause(); setViendo(false); } }} />
+          onTimeUpdate={() => { const x = v.current!; if (viendo && x.currentTime >= desde + b) { x.pause(); setViendo(false); } }} />
         {dur > 0 ? <>
           <label class="campo"><span>Empieza en {a.toFixed(1)} s</span>
             <input type="range" min={0} max={dur} step={0.1} value={a} onInput={(e) => mover('a', +(e.target as HTMLInputElement).value)} /></label>
@@ -631,7 +653,8 @@ function NuevoEditado({ volver, preparar }: { volver: () => void; preparar: (id:
 /** Lo que escribiste (sitio, bebida, comida y precios): si el transcriptor lo oye parecido, se pone como tú lo escribiste. */
 const nombresDe = (q: Project) => [q.info.lugar, q.info.bebida, q.info.comida ?? '', q.info.precio, q.info.precioComida ?? ''].filter((x) => x && (!/\d/.test(x) || /\d[.,]\d/.test(x)));
 
-function PreparandoEditado({ id, listo, volver }: { id: string; listo: () => void; volver: () => void }) {
+const PREPARANDO = 'preparandoEditado';
+function PreparandoEditado({ id, listo, volver }: { id: string; listo: (inicio?: InicioEditor) => void; volver: () => void }) {
   const [msg, setMsg] = useState('Abriendo tu vídeo…');
   const [f, setF] = useState(0);
   const [fallo, setFallo] = useState('');
@@ -644,17 +667,36 @@ function PreparandoEditado({ id, listo, volver }: { id: string; listo: () => voi
         const pend = p?.pendientes?.[0];
         const blob = pend && await cargarArchivo(`${id}/${pend.id}`);
         if (!p || !pend || !blob) { setFallo('No encuentro el vídeo guardado. Vuelve a elegirlo.'); return; }
-        const limpio = modoLimpio();
-        const r = await prepararEditado(pend.id, pend.name, blob, (m, x) => { if (!vivo) return; setMsg(m); if (x !== undefined) setF(x); }, !limpio);
+        const limpio = modoLimpio(), nube = hayNube();
+        // si la otra vez el iPhone cerró la app preparándolo, ahora sin lo que más memoria gasta
+        const cayo = localStorage.getItem(PREPARANDO) === id;
+        localStorage.setItem(PREPARANDO, id);
+        const prog = (m: string, x?: number) => { if (!vivo) return; setMsg(m); if (x !== undefined) setF(x); };
+        const r = await prepararEditado(pend.id, pend.name, blob, prog, !limpio && !nube, cayo);
+        localStorage.removeItem(PREPARANDO);
         await actualizarProyecto(id, (q) => {
           q.clips = [r.clip]; q.segments = r.segments; q.palabras = corregirSubs(r.palabras, nombresDe(q)); q.pendientes = [];
           q.rotulos = undefined; q.rotulosEditados = false; q.analizado = true; q.plantilla = PLANTILLA_V;
         });
-        // en el iPhone, los subtítulos se ponen con la app recién abierta (con todo lo de antes en memoria, se cerraría)
-        if (limpio && vivo) { setMsg('Ahora, los subtítulos…'); pedirSubsLimpio(id, { tab: 'voz' }); return; }
-        if (vivo) listo();
+        const ligero = cayo ? 'El iPhone se quedó sin memoria la otra vez, así que he preparado tu vídeo en modo ligero: revisa dónde salen las pegatinas.' : '';
+        let aviso = ligero;
+        if (nube) {
+          // con Groq: los subtítulos ya, sin gastar memoria del móvil
+          try {
+            prog('Sacando el sonido de tu vídeo…');
+            const mono = await sonidoDe(blob);
+            const ws = mono ? await transcribir(mono, prog) : [];
+            await actualizarProyecto(id, (q) => { q.palabras = corregirSubs(recortarSubs(ws, q.segments), nombresDe(q)); q.subsOn = true; });
+          } catch (e) { aviso = `Tu vídeo está listo, pero no he podido poner los subtítulos. ${explicar(e)} Luego dale a «🔤 Poner los subtítulos».${ligero ? ' ' + ligero : ''}`; }
+        } else if (esIOS) {
+          // sin Groq, en el iPhone no se escucha la voz sola: es lo que hacía que se cerrara la app
+          aviso = `✅ Tu vídeo está listo. Para los subtítulos, conecta Groq aquí abajo (gratis): dentro del iPhone no hay memoria para sacarlos bien.${ligero ? ' ' + ligero : ''}`;
+        } else if (limpio && vivo) { setMsg('Ahora, los subtítulos…'); pedirSubsLimpio(id, { tab: 'voz' }); return; }
+        if (vivo) listo(aviso ? { tab: 'voz', aviso } : undefined);
       } catch (e) {
-        setFallo('No he podido prepararlo: ' + (e as Error).message);
+        localStorage.removeItem(PREPARANDO);
+        console.error('[preparar]', e);
+        setFallo('No he podido prepararlo. ' + explicar(e) + ' (' + String((e as Error)?.message ?? e).slice(0, 140) + ')');
       } finally {
         await pantallaEncendida(false);
       }
@@ -742,7 +784,12 @@ function Editor({ id, salir, inicio }: { id: string; salir: () => void; inicio?:
         pr = q;
       }
       const m = new Map<string, Blob>();
-      for (const c of pr.clips) { const b = await cargarArchivo(`${pr.id}/${c.id}`); if (b) m.set(c.id, b); }
+      const porArchivo = new Map<string, Blob>();
+      for (const c of pr.clips) {
+        const k = archivoDe(c);
+        const b = porArchivo.get(k) ?? await cargarArchivo(`${pr.id}/${k}`);
+        if (b) { porArchivo.set(k, b); m.set(c.id, b); }
+      }
       for (const sec of Object.keys(pr.partes ?? {})) {
         const b = await cargarArchivo(`${pr.id}/voz-${sec}`);
         const buf = b && await decodificar(b).catch(() => null);
@@ -758,16 +805,63 @@ function Editor({ id, salir, inicio }: { id: string; salir: () => void; inicio?:
       const mb = pr.musica?.propia ? await cargarArchivo(`${pr.id}/musica`) : undefined;
       if (mb) propia.current = await decodificar(mb).catch(() => null);
       setBlobs(m); setP(pr);
+      revisarTomas(pr, m);
     })();
-    return () => pl.current?.destruir();
+    return () => { cerrado.current = true; pl.current?.destruir(); };
   }, [id]);
+
+  /**
+   * Vídeos de antes, sin revisar: se buscan por detrás cortes dentro de cada uno. Si alguno trae varias tomas
+   * (descargado, de la cámara de TikTok o Instagram…), se separan para que ningún plano cambie de imagen a mitad.
+   */
+  const cerrado = useRef(false);
+  async function revisarTomas(pr: Project, m: Map<string, Blob>) {
+    const MARCA = 'revisandoTomas';
+    if (pr.modo === 'editado' || pr.sinRevisarCortes) return;
+    const pend = pr.clips.filter((c) => !c.cortes && !c.soloGraciosa);
+    if (!pend.length) return;
+    // si la otra vez el iPhone cerró la app revisándolos, no se vuelve a intentar
+    if (localStorage.getItem(MARCA) === pr.id) { localStorage.removeItem(MARCA); cambiar((q) => { q.sinRevisarCortes = true; }); return; }
+    localStorage.setItem(MARCA, pr.id);
+    let partidos = 0;
+    try {
+      for (const c of pend) {
+        if (cerrado.current) return;
+        const b = m.get(c.id);
+        if (!b) continue;
+        const a = await abrir(b);
+        let piezas: Project['clips'] = [];
+        try {
+          const tramos = tramosDe(await buscarCortes(a), c.dur);
+          const thumbs: string[] = [];
+          if (tramos.length > 1 || tramos[0][0] > 0.01) for await (const wc of fotogramas(a, tramos.map(([x, y]) => (x + y) / 2), 180)) thumbs.push(wc ? miniatura(wc.canvas) : c.thumb);
+          piezas = partirClip(c, tramos, thumbs);
+        } finally { a.input.dispose?.(); }
+        if (cerrado.current) return;
+        if (piezas.length > 1 || piezas[0]?.desde) {
+          for (const z of piezas) { m.set(z.id, b); pl.current?.anadirVideo(z.id, b); }
+          setBlobs(new Map(m));
+          await cambiar((q) => ponerTomas(q, c.id, piezas));
+          partidos++;
+        } else await cambiar((q) => { const x = q.clips.find((y) => y.id === c.id); if (x) x.cortes = []; });
+      }
+    } catch (e) { console.warn('[cortes]', e); }
+    finally { localStorage.removeItem(MARCA); }
+    if (partidos) setAviso(`✂️ ${partidos === 1 ? 'Uno de tus vídeos traía' : `${partidos} de tus vídeos traían`} varias tomas dentro: los he separado para que ningún plano cambie de imagen a mitad. Repasa los planos que usaban ${partidos === 1 ? 'ese vídeo' : 'esos vídeos'}.`);
+  }
 
   /** Vuelve a leer el proyecto (tras analizar un vídeo nuevo o completar con IA). */
   async function recargar() {
     const pr = await cargarProyecto(id);
     if (!pr) return;
     const m = new Map(blobs);
-    for (const c of pr.clips) if (!m.has(c.id)) { const b = await cargarArchivo(`${pr.id}/${c.id}`); if (b) { m.set(c.id, b); pl.current?.anadirVideo(c.id, b); } }
+    for (const c of pr.clips) {
+      if (m.has(c.id)) continue;
+      // una toma de un vídeo ya cargado usa el mismo archivo
+      const hermano = pr.clips.find((x) => x.id !== c.id && archivoDe(x) === archivoDe(c) && m.has(x.id));
+      const b = hermano ? m.get(hermano.id) : await cargarArchivo(`${pr.id}/${archivoDe(c)}`);
+      if (b) { m.set(c.id, b); pl.current?.anadirVideo(c.id, b); }
+    }
     setBlobs(m); setP(pr);
     return pr;
   }
@@ -960,7 +1054,7 @@ function Editor({ id, salir, inicio }: { id: string; salir: () => void; inicio?:
 function PanelPlanos({ p, cambiar, recargar, setOcupado, anadirTexto }: { p: Project; cambiar: Cambiar; recargar: () => Promise<Project | undefined>; setOcupado: (s: string) => void; anadirTexto: () => void }) {
   const seg: Segment | null = null;
   const r = rangos(p.segments);
-  const [recorte, setRecorte] = useState<{ blob: Blob; clipId: string; inicial?: { start: number; dur: number } } | null>(null);
+  const [recorte, setRecorte] = useState<{ blob: Blob; clipId: string; desde?: number; largo?: number; inicial?: { start: number; dur: number } } | null>(null);
   const [elegir, setElegir] = useState(false);
 
   /** Añade un vídeo nuevo: lo analiza y mete su mejor trozo detrás del plano elegido (o antes del veredicto). */
@@ -980,8 +1074,10 @@ function PanelPlanos({ p, cambiar, recargar, setOcupado, anadirTexto }: { p: Pro
     const cat = Object.entries(sumas).filter(([k]) => k !== 'nada').sort((a, b) => b[1] - a[1])[0]?.[0] as Cat;
     const SEC: Partial<Record<Cat, SectionId>> = { fachada: 'lugar', carta: 'lugar', interior: 'ambiente', arte: 'ambiente', preparacion: 'preparacion', vertido: 'preparacion', persona: 'sorbo', comida: 'comida', matcha: 'ficha' };
     const section = seg?.section ?? SEC[cat] ?? 'ambiente';
-    const v = mejoresVentanas([clip], [cat ?? 'matcha'], Math.min(1.6, clip.dur - 0.1), new Map())[0];
-    const nuevo: Segment = { id: uid(), clipId: cid, section, start: v?.start ?? 0, dur: Math.min(1.6, Math.max(0.5, clip.dur - 0.1)), speed: 1, zoom: 'in', focus: [0.5, 0.5], crop: 1, bw: false, clipVol: volAmbiente() };
+    // si el vídeo traía varias tomas, el mejor trozo de cualquiera de ellas
+    const v = mejoresVentanas(pr.clips.filter((c) => archivoDe(c) === cid), [cat ?? 'matcha'], Math.min(1.6, clip.dur - 0.1), new Map())[0];
+    const elegido = v?.clip ?? clip;
+    const nuevo: Segment = { id: uid(), clipId: elegido.id, section, start: v?.start ?? 0, dur: Math.min(1.6, Math.max(0.5, elegido.dur - 0.1)), speed: 1, zoom: 'in', focus: [0.5, 0.5], crop: 1, bw: false, clipVol: volAmbiente() };
     const base = JSON.parse(JSON.stringify(pr)) as Project;
     let i = seg ? base.segments.findIndex((x) => x.id === seg.id) + 1 : base.segments.findIndex((x) => x.section === 'veredicto');
     if (i < 0) i = base.segments.length;
@@ -992,9 +1088,10 @@ function PanelPlanos({ p, cambiar, recargar, setOcupado, anadirTexto }: { p: Pro
   }
 
   async function graciosaDe(clipId: string) {
-    const b = await cargarArchivo(`${p.id}/${clipId}`);
+    const c = p.clips.find((x) => x.id === clipId);
+    const b = await cargarArchivo(`${p.id}/${c ? archivoDe(c) : clipId}`);
     setElegir(false);
-    if (b) setRecorte({ blob: b, clipId, inicial: p.graciosa?.clipId === clipId ? p.graciosa : undefined });
+    if (b) setRecorte({ blob: b, clipId, desde: desdeDe(c), largo: c?.dur, inicial: p.graciosa?.clipId === clipId ? p.graciosa : undefined });
   }
   return (
     <div>
@@ -1037,7 +1134,7 @@ function PanelPlanos({ p, cambiar, recargar, setOcupado, anadirTexto }: { p: Pro
           </>}
         </div>
       )}
-      {recorte && <Recortador blob={recorte.blob} inicial={recorte.inicial} cancelar={() => setRecorte(null)} listo={(start, dur) => {
+      {recorte && <Recortador blob={recorte.blob} desde={recorte.desde} largo={recorte.largo} inicial={recorte.inicial} cancelar={() => setRecorte(null)} listo={(start, dur) => {
         const clipId = recorte.clipId;
         setRecorte(null);
         cambiar((q) => {
@@ -1106,6 +1203,7 @@ function PanelVoz({ p, t, cambiar, vozRef, tomasRef, player, setGrab, verVideo }
   const [viendo, setViendo] = useState(false);
   const [estado, setEstado] = useState('');
   const [escuchando, setEscuchando] = useState(escuchandoVoz);
+  const [nube, setNube] = useState(hayNube());
   // si se cerró la app la última vez mientras escuchaba tu voz (en el ordenador; en el iPhone lo lleva la pantalla de subtítulos)
   const [cerro] = useState(() => revisarCierre());
   const rec = useRef<MediaRecorder | null>(null);
@@ -1274,7 +1372,8 @@ function PanelVoz({ p, t, cambiar, vozRef, tomasRef, player, setGrab, verVideo }
             <p class="suave">{tomas.some((x) => x.dicho)
               ? 'Cuando acabes de grabar, ponle subtítulos a lo nuevo (lo que ya tenía subtítulos y lo que has corregido se queda igual).'
               : 'Graba toda tu voz y, cuando acabes, genera los subtítulos de todo el vídeo de una vez. La primera vez tarda más: descarga el transcriptor (unos 250 MB, solo una vez).'}</p>
-            <button class="btn" disabled={escuchando} onClick={() => generar()}>{escuchando ? 'Escuchando tu voz…' : '🔤 Generar subtítulos'}</button>
+            {esIOS && !hayNube() && !escuchando && <SinNube cambio={() => setNube(hayNube())} />}
+            <button class={esIOS && !nube ? 'btn sec' : 'btn'} disabled={escuchando} onClick={() => generar()}>{escuchando ? 'Escuchando tu voz…' : esIOS && !nube ? 'Intentarlo sin Groq (puede cerrarse)' : '🔤 Generar subtítulos'}</button>
           </div>
         : <button class="btn sec" disabled={escuchando} onClick={() => generar(true)}>{escuchando ? 'Escuchando tu voz…' : '↺ Volver a generar los subtítulos'}</button>)}
 
@@ -1460,10 +1559,58 @@ function UiRed({ red, p }: { red: 'tiktok' | 'instagram'; p: Project }) {
 }
 
 
+/** En el iPhone sin Groq: por qué conviene conectarlo y cómo. */
+function SinNube({ cambio }: { cambio: () => void }) {
+  return (
+    <div class="sin-nube">
+      <b>✍️ Para que los subtítulos salgan bien en el iPhone</b>
+      <p class="suave">El iPhone no tiene memoria para escuchar tu voz dentro de la app (por eso se cierra). Conecta Groq, gratis: escucha tu voz con el transcriptor grande, en 10 segundos y sin que se cierre nada. Se hace una vez y tarda 2 minutos.</p>
+      <ConfigGroq cambio={cambio} />
+    </div>
+  );
+}
+
+/** Conectar Groq: la clave se pega aquí y se queda solo en este móvil. */
+function ConfigGroq({ cambio }: { cambio?: () => void }) {
+  const [k, setK] = useState('');
+  const [hay, setHay] = useState(hayNube());
+  const [msg, setMsg] = useState('');
+  const [probando, setProbando] = useState(false);
+  async function conectar() {
+    setProbando(true); setMsg('Comprobando la clave…');
+    try {
+      if (!(await probarClave(k))) { setMsg('Esa clave no vale. Cópiala otra vez entera (empieza por gsk_).'); return; }
+      guardarClaveGroq(k); setHay(true); setK(''); setMsg('✅ Conectado. Ya puedes generar los subtítulos.'); cambio?.();
+    } catch { setMsg('No hay conexión a internet. Conéctate y prueba otra vez.'); } finally { setProbando(false); }
+  }
+  if (hay) return (
+    <div class="groq">
+      <p>✅ Groq conectado: los subtítulos se sacan con el transcriptor grande, sin que el móvil se quede sin memoria.</p>
+      {msg && <p class="estado">{msg}</p>}
+      <button class="btn sec" onClick={() => { if (!confirm('¿Desconecto Groq? Los subtítulos se volverán a hacer dentro del móvil.')) return; guardarClaveGroq(''); setHay(false); setMsg(''); cambio?.(); }}>Desconectar</button>
+      <small class="suave">Clave guardada en este móvil: {claveGroq().slice(0, 8)}…</small>
+    </div>
+  );
+  return (
+    <div class="groq">
+      <ol class="pasos">
+        <li>Abre <a href="https://console.groq.com/keys" target="_blank" rel="noopener noreferrer">console.groq.com/keys</a> y crea una cuenta gratis (con tu cuenta de Google o con tu email).</li>
+        <li>Toca <b>Create API Key</b>, ponle de nombre «heymatchamy» y copia la clave (empieza por <b>gsk_</b>).</li>
+        <li>Vuelve aquí, pégala y toca <b>Conectar</b>.</li>
+      </ol>
+      <input type="password" autocomplete="off" placeholder="Pega aquí tu clave (gsk_…)" value={k} onInput={(e) => setK((e.target as HTMLInputElement).value)} />
+      <button class="btn" disabled={!k.trim() || probando} onClick={conectar}>{probando ? 'Comprobando…' : '🔗 Conectar'}</button>
+      {msg && <p class="estado">{msg}</p>}
+      <small class="suave">Solo se envía el sonido de tu voz para sacar el texto; tus vídeos se quedan en el móvil. Para lo que usas, es gratis.</small>
+    </div>
+  );
+}
+
 /** Subtítulos de un vídeo ya editado: salen de su propio audio. */
 function PanelSubsEditado({ p, t, cambiar, blobs, player }: { p: Project; t: number; cambiar: Cambiar; blobs: Map<string, Blob>; player: { current: Player | null } }) {
   const [estado, setEstado] = useState('');
   const [ocupado, setOcupado] = useState(false);
+  const [nube, setNube] = useState(hayNube());
   async function rehacer() {
     if (p.palabras.length && !confirm('Vuelvo a escuchar tu vídeo y pongo los subtítulos de nuevo (se pierde lo que hayas corregido). ¿Sigo?')) return;
     // en el iPhone, con la app recién abierta (con el vídeo cargado se queda sin memoria y se cierra)
@@ -1485,10 +1632,11 @@ function PanelSubsEditado({ p, t, cambiar, blobs, player }: { p: Project; t: num
       <p class="suave">Los subtítulos salen de tu voz del propio vídeo (sin tocar tu intro ni la parte final en blanco y negro).</p>
       <div class="chips"><button class={p.subsOn ? 'chip on' : 'chip'} onClick={() => cambiar((q) => { q.subsOn = !q.subsOn; })}>Subtítulos {p.subsOn ? 'sí' : 'no'}</button></div>
       {estado && <p class="estado">{estado}</p>}
+      {esIOS && !nube && !ocupado && <div class="tarjeta generar"><SinNube cambio={() => setNube(hayNube())} /></div>}
       {!ocupado && <>
         <h4>✏️ Todos los subtítulos</h4>
         <TextoSubs p={p} cambiar={cambiar} />
-        <button class="btn sec" onClick={() => rehacer()}>{p.palabras.length ? '↺ Volver a escuchar el vídeo' : '🔤 Poner los subtítulos'}</button>
+        <button class={esIOS && !nube ? 'btn sec' : 'btn'} onClick={() => rehacer()}>{esIOS && !nube ? 'Intentarlo sin Groq (puede cerrarse)' : p.palabras.length ? '↺ Volver a escuchar el vídeo' : '🔤 Poner los subtítulos'}</button>
       </>}
     </div>
   );
@@ -1682,7 +1830,7 @@ function Portada({ p, blobs, cambiar }: { p: Project; blobs: Map<string, Blob>; 
   async function pintar(ctx: CanvasRenderingContext2D) {
     const b = sel && blobs.get(sel.clipId);
     if (!b) return;
-    const f = await fotograma(b, sel.t);
+    const f = await fotograma(b, desdeDe(p.clips.find((c) => c.id === sel.clipId)) + sel.t);
     try { dibujarPortada(ctx, f.v, f.v.videoWidth, f.v.videoHeight, p, titulo, sujeto); } finally { f.liberar(); }
   }
   useEffect(() => {

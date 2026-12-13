@@ -29,7 +29,7 @@ if ('serviceWorker' in navigator && import.meta.env.PROD) {
     }
     const mirar = async () => {
       if (document.visibilityState !== 'visible') return
-      reg.update().catch(() => {})
+      reg?.update?.().catch(() => {})
       try {
         const html = await (await fetch('./index.html', { cache: 'no-store' })).text()
         const nuevo = html.match(/assets\/index-[\w-]+\.js/)?.[0]

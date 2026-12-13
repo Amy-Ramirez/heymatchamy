@@ -2,6 +2,7 @@
 // guarda el progreso después de cada vídeo y se puede reanudar si iOS cierra la app.
 import type { Project } from '../types';
 import { analizarClip } from './analyze';
+import { archivoDe, nVideos } from './cortes';
 import { cargarClip, liberar } from './ai';
 import { cargarCaras, liberarCaras } from './caras';
 import { actualizarProyecto, cargarArchivo, cargarProyecto, clavesDe, guardarArchivo } from './db';
@@ -86,7 +87,7 @@ export function anadirVideos(pid: string, files: Blob[], nombres: string[], solo
  */
 export async function recuperar(p: Project): Promise<Project> {
   if (p.analizado || p.pendientes) return p;
-  const hechos = new Set(p.clips.map((c) => c.id));
+  const hechos = new Set(p.clips.map(archivoDe));
   const ks = (await clavesDe(p.id)).map((k) => k.slice(p.id.length + 1)).filter((k) => !['voz', 'musica', 'final'].includes(k) && !hechos.has(k));
   return (await actualizarProyecto(p.id, (q) => { q.pendientes = ks.map((id, i) => ({ id, name: `vídeo ${i + 1}` })); })) ?? p;
 }
@@ -108,8 +109,8 @@ export function arrancar(pid: string) {
 async function bucle(pid: string) {
   let p = await cargarProyecto(pid);
   if (!p) return;
-  const total = () => (p!.clips.length + (p!.fallidos?.length ?? 0) + (p!.pendientes?.length ?? 0));
-  estado = { id: pid, hechos: p.clips.length, total: total(), guardando: guardando.get(pid) ?? 0, msg: 'Preparando…', f: 0, activo: true };
+  const total = () => (nVideos(p!) + (p!.fallidos?.length ?? 0) + (p!.pendientes?.length ?? 0));
+  estado = { id: pid, hechos: nVideos(p), total: total(), guardando: guardando.get(pid) ?? 0, msg: 'Preparando…', f: 0, activo: true };
   emitir({}, p);
   await pantallaEncendida(true);
   let modelos = false;
@@ -127,7 +128,7 @@ async function bucle(pid: string) {
       }
       break;
     }
-    const hechos = p.clips.length + (p.fallidos?.length ?? 0);
+    const hechos = nVideos(p) + (p.fallidos?.length ?? 0);
     const n = total();
     const prog = (msg: string, f?: number) => emitir({ msg, f: f ?? (hechos / Math.max(1, n)), hechos, total: n, guardando: guardando.get(pid) ?? 0 });
     if (!modelos) {
@@ -140,15 +141,16 @@ async function bucle(pid: string) {
     let info = null;
     try {
       if (!blob) throw new Error('vídeo no encontrado');
-      info = await analizarClip(sig.id, sig.name, blob, (m) => prog(m));
-      if (sig.soloGraciosa) info.soloGraciosa = true;
+      // la parte graciosa la recortas tú: ese vídeo no se parte en tomas
+      info = await analizarClip(sig.id, sig.name, blob, (m) => prog(m), !sig.soloGraciosa);
+      if (sig.soloGraciosa) for (const x of info) x.soloGraciosa = true;
     } catch (e) {
       console.warn('No se pudo analizar', sig.name, e);
     }
     enMemoria.delete(sig.id);
     p = await actualizarProyecto(pid, (q) => {
       q.pendientes = (q.pendientes ?? []).filter((x) => x.id !== sig.id);
-      if (info) q.clips.push(info);
+      if (info) q.clips.push(...info);
       else (q.fallidos ??= []).push(sig.name);
       // los textos se van escribiendo solos según se analizan los vídeos
       q.ganchos = undefined; aplicarSugerencia(q, sugerir(q));

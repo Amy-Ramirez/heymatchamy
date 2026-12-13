@@ -2,12 +2,13 @@
 // Solo hay 3 <video> a la vez (el plano actual y los dos siguientes, ya colocados en su segundo):
 // el iPhone no aguanta un reproductor por clip (se queda sin memoria y cierra la app),
 // y así entre plano y plano no hay negro.
-import type { Project } from '../types';
+import type { ClipInfo, Project } from '../types';
+import { desdeDe } from './cortes';
 import { W, H, dibujarPlano, dibujarCapas, grupos, zonaSegura, recuadrosDe } from './render';
 import { palabrasDe } from './voz';
 import { duracionTotal, enInstante } from './autoedit';
 
-interface Hueco { v: HTMLVideoElement; clip: string | null; idx: number }
+interface Hueco { v: HTMLVideoElement; src: string | null; idx: number }
 
 export class Player {
   canvas: HTMLCanvasElement;
@@ -17,7 +18,9 @@ export class Player {
   private bctx: CanvasRenderingContext2D;
   private hayBase = false;
   private blobs = new Map<string, Blob>();
-  private urls = new Map<string, string>();
+  /** una dirección por archivo (las tomas de un mismo vídeo comparten archivo y reproductor) */
+  private urls = new Map<Blob, string>();
+  private clips = new Map<string, ClipInfo>();
   private pool: Hueco[] = [];
   p: Project;
   t = 0;
@@ -53,7 +56,7 @@ export class Player {
       const redibujar = () => { if (!this.playing) this.dibujar(); };
       v.addEventListener('seeked', redibujar);
       v.addEventListener('loadeddata', redibujar);
-      this.pool.push({ v, clip: null, idx: -1 });
+      this.pool.push({ v, src: null, idx: -1 });
     }
     this.p = p;
     this.setProject(p);
@@ -62,28 +65,38 @@ export class Player {
   anadirVideo(id: string, b: Blob) { this.blobs.set(id, b); }
 
   private url(id: string) {
-    let u = this.urls.get(id);
-    if (!u) { const b = this.blobs.get(id); if (!b) return null; u = URL.createObjectURL(b); this.urls.set(id, u); }
+    const b = this.blobs.get(id);
+    if (!b) return null;
+    let u = this.urls.get(b);
+    if (!u) { u = URL.createObjectURL(b); this.urls.set(b, u); }
     return u;
+  }
+
+  /** Dónde empieza el clip en su archivo y dónde se acaba (una toma nunca enseña la siguiente). */
+  private tramo(clipId: string) {
+    const c = this.clips.get(clipId);
+    const d = desdeDe(c);
+    return { d, fin: c ? d + c.dur - 0.04 : Infinity };
   }
 
   /** Reproductor para el plano idx, ya en su primer segundo. Nunca quita el de los planos en `proteger`. */
   private hueco(idx: number, proteger: number[]): HTMLVideoElement | null {
     const seg = this.p.segments[idx];
     if (!seg) return null;
-    let h = this.pool.find((x) => x.idx === idx && x.clip === seg.clipId);
-    if (h) return h.v;
     const u = this.url(seg.clipId);
     if (!u) return null;
-    h = this.pool.find((x) => !proteger.includes(x.idx) && x.clip === seg.clipId)
+    let h = this.pool.find((x) => x.idx === idx && x.src === u);
+    if (h) return h.v;
+    h = this.pool.find((x) => !proteger.includes(x.idx) && x.src === u)
       ?? this.pool.find((x) => !proteger.includes(x.idx))
       ?? this.pool.find((x) => x.idx !== proteger[0]);
     if (!h) return null;
     h.idx = idx;
     if (!h.v.paused) h.v.pause();
-    const colocar = () => { if (h!.idx === idx) { try { h!.v.currentTime = seg.start; } catch { /* */ } } };
-    if (h.clip !== seg.clipId) {
-      h.clip = seg.clipId;
+    const ini = this.tramo(seg.clipId).d + seg.start;
+    const colocar = () => { if (h!.idx === idx) { try { h!.v.currentTime = ini; } catch { /* */ } } };
+    if (h.src !== u) {
+      h.src = u;
       h.v.src = u;
       h.v.addEventListener('loadedmetadata', colocar, { once: true });
       h.v.load();
@@ -94,6 +107,7 @@ export class Player {
   setProject(p: Project) {
     this.p = p;
     this.gs = grupos(palabrasDe(p));
+    this.clips = new Map(p.clips.map((c) => [c.id, c]));
     this.mezcla = null;
     for (const h of this.pool) h.idx = -1; // los planos pueden haber cambiado
     if (!this.playing) this.seek(Math.min(this.t, duracionTotal(p.segments)));
@@ -111,19 +125,23 @@ export class Player {
     this.hueco(e.idx + 2, prot);
     for (const h of this.pool) if (h.v !== v && !h.v.paused) h.v.pause();
     if (!v) return null;
-    const objetivo = e.seg.start + e.local * e.seg.speed;
-    if (v.readyState >= 1 && Math.abs(v.currentTime - objetivo) > (reproducir ? 0.3 : 0.04)) {
+    const { d, fin } = this.tramo(e.seg.clipId);
+    let objetivo = d + e.seg.start + e.local * e.seg.speed;
+    // el plano dura más que su toma: se queda quieto en su último fotograma (nunca sigue con la toma de después)
+    const pasado = objetivo > fin;
+    if (pasado) objetivo = fin;
+    if (v.readyState >= 1 && Math.abs(v.currentTime - objetivo) > (reproducir && !pasado ? 0.3 : 0.04)) {
       try { v.currentTime = objetivo; } catch { /* aún cargando */ }
     }
     v.playbackRate = e.seg.speed;
-    if (reproducir && v.paused) v.play().catch(() => {});
-    if (!reproducir && !v.paused) v.pause();
-    return { e, v };
+    if (reproducir && !pasado && v.paused) v.play().catch(() => {});
+    if ((!reproducir || pasado) && !v.paused) v.pause();
+    return { e, v, fin };
   }
 
   dibujar() {
     const r = this.colocar(this.t, this.playing);
-    if (r && r.v.readyState >= 2 && !r.v.seeking) {
+    if (r && r.v.readyState >= 2 && !r.v.seeking && r.v.currentTime <= r.fin + 0.02) {
       const b = this.bctx;
       b.setTransform(0.5, 0, 0, 0.5, 0, 0);
       b.fillStyle = '#000'; b.fillRect(0, 0, W, H);
@@ -199,7 +217,7 @@ export class Player {
   dormir() {
     this.pause();
     this.mezcla = null;
-    for (const h of this.pool) { h.v.removeAttribute('src'); h.v.load(); h.clip = null; h.idx = -1; }
+    for (const h of this.pool) { h.v.removeAttribute('src'); h.v.load(); h.src = null; h.idx = -1; }
   }
 
   destruir() {

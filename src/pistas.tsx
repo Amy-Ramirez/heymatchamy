@@ -8,6 +8,7 @@ import { moverToma, palabrasDe, palabrasTomas, recortarToma, zonaVoz } from './l
 import { anclaEn, NOMBRE_ROTULO, rangoRotulo, rotulosDe, tiempoAncla } from './lib/rotulos';
 import { COLORES, ETIQUETA } from './lib/render';
 import { restaurarParte } from './lib/restaurar';
+import { desdeDe } from './lib/cortes';
 
 export type Cambiar = (fn: (q: Project) => void, guardar?: boolean) => void | Promise<unknown>;
 
@@ -310,7 +311,7 @@ const TIRA = 10; // fotogramas de la tira
 const tiras = new Map<string, string[]>();
 
 /** Fotogramas repartidos por todo el vídeo (se hacen una vez por clip y se guardan). */
-async function hacerTira(clipId: string, blob: Blob, dur: number): Promise<string[]> {
+async function hacerTira(clipId: string, blob: Blob, dur: number, desde = 0): Promise<string[]> {
   const ya = tiras.get(clipId);
   if (ya) return ya;
   const u = URL.createObjectURL(blob);
@@ -324,7 +325,7 @@ async function hacerTira(clipId: string, blob: Blob, dur: number): Promise<strin
     c.height = alto; c.width = Math.max(30, Math.round(alto * (v.videoWidth || 9) / (v.videoHeight || 16)));
     const ctx = c.getContext('2d')!;
     for (let i = 0; i < TIRA; i++) {
-      await new Promise<void>((ok) => { v.onseeked = () => ok(); v.currentTime = Math.min(dur - 0.05, (i + 0.5) * dur / TIRA); setTimeout(ok, 1500); });
+      await new Promise<void>((ok) => { v.onseeked = () => ok(); v.currentTime = desde + Math.min(dur - 0.05, (i + 0.5) * dur / TIRA); setTimeout(ok, 1500); });
       ctx.drawImage(v, 0, 0, c.width, c.height);
       out.push(c.toDataURL('image/jpeg', 0.6));
     }
@@ -346,7 +347,7 @@ function Recorte({ p, seg, t, blob, cambiar, verEn }: { p: Project; seg: Segment
   useEffect(() => {
     let vivo = true;
     setFotos(tiras.get(clip.id) ?? []);
-    if (blob && !tiras.has(clip.id)) hacerTira(clip.id, blob, clip.dur).then((f) => { if (vivo) setFotos(f); }).catch(() => {});
+    if (blob && !tiras.has(clip.id)) hacerTira(clip.id, blob, clip.dur, desdeDe(clip)).then((f) => { if (vivo) setFotos(f); }).catch(() => {});
     return () => { vivo = false; };
   }, [clip.id, blob]);
 

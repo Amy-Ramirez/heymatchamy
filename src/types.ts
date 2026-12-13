@@ -57,6 +57,11 @@ export interface ClipInfo {
   soloGraciosa?: boolean;
   /** Lo has quitado del vídeo (p. ej. es de otra cafetería): no vuelve a salir en ninguna parte. */
   fuera?: boolean;
+  /** Una toma de un vídeo que traía varias: el archivo guardado (el id del vídeo) y dónde empieza la toma en él. */
+  archivo?: string;
+  desde?: number;
+  /** Ya se han buscado cortes dentro (si no hay este campo, es un vídeo de antes sin revisar). */
+  cortes?: number[];
 }
 
 export type Zoom = 'in' | 'out' | 'golpe' | 'fijo' | 'paneo';
@@ -218,6 +223,8 @@ export interface Project {
   textos?: { tiktok?: string; instagram?: string };
   /** portada: de qué vídeo y segundo sale la foto, y su título */
   portada?: { clipId: string; t: number; titulo?: string; enVideo?: boolean };
+  /** El iPhone cerró la app buscando cortes en sus vídeos: no se vuelve a intentar. */
+  sinRevisarCortes?: boolean;
   /** 'editado': un vídeo que ya editaste tú (solo se le ponen pegatinas, subtítulos y portada) */
   modo?: 'serie' | 'editado';
   /** voz por partes: las que has regrabado y las que has dejado sin voz */

@@ -4,39 +4,12 @@ import type { Cat, ClipInfo, Segment, SectionId, Word } from '../types';
 import { abrir, audioMono, fotogramas } from './media';
 import { clasificar, liberar, transcribir, type Progreso } from './ai';
 import { uid } from './autoedit';
+import { dist, huella, huellas } from './cortes';
 
 const SECCION: Record<Cat, SectionId> = {
   fachada: 'lugar', interior: 'ambiente', arte: 'ambiente', carta: 'carta', comida: 'comida',
   persona: 'sorbo', matcha: 'ficha', vertido: 'ficha', preparacion: 'preparacion', nada: 'ambiente',
 };
-
-/** Huella de color 4×4 y saturación media de un fotograma pequeño. */
-function huella(c: HTMLCanvasElement | OffscreenCanvas) {
-  const ctx = c.getContext('2d', { willReadFrequently: true }) as CanvasRenderingContext2D;
-  const { width: w, height: h } = c;
-  const d = ctx.getImageData(0, 0, w, h).data;
-  const f: number[] = [];
-  let sat = 0, n = 0;
-  for (let by = 0; by < 4; by++) for (let bx = 0; bx < 4; bx++) {
-    let r = 0, g = 0, b = 0, k = 0;
-    for (let y = Math.floor(by * h / 4); y < Math.floor((by + 1) * h / 4); y += 2) for (let x = Math.floor(bx * w / 4); x < Math.floor((bx + 1) * w / 4); x += 2) {
-      const i = (y * w + x) * 4;
-      r += d[i]; g += d[i + 1]; b += d[i + 2]; k++;
-      const mx = Math.max(d[i], d[i + 1], d[i + 2]), mn = Math.min(d[i], d[i + 1], d[i + 2]);
-      sat += mx ? (mx - mn) / mx : 0; n++;
-    }
-    f.push(r / Math.max(1, k), g / Math.max(1, k), b / Math.max(1, k));
-  }
-  return { f, sat: sat / Math.max(1, n) };
-}
-const dist = (a: number[], b: number[]) => a.reduce((s, x, i) => s + Math.abs(x - b[i]), 0) / a.length;
-
-/** Huellas en esos instantes (el lector reutiliza sus lienzos: se calcula al momento). */
-async function huellas(a: Awaited<ReturnType<typeof abrir>>, ts: number[]) {
-  const out: ReturnType<typeof huella>[] = [];
-  for await (const wc of fotogramas(a, ts, 48)) out.push(wc ? huella(wc.canvas) : { f: [], sat: 0 });
-  return out;
-}
 
 /**
  * Sin subtítulos en tu intro (ya lleva el «21 días probando matchas» escrito)
@@ -96,7 +69,8 @@ export function corregirSubs(ws: Word[], nombres: string[]): Word[] {
   return out;
 }
 
-export async function prepararEditado(clipId: string, name: string, blob: Blob, prog: Progreso, conSubs = true): Promise<{ clip: ClipInfo; segments: Segment[]; palabras: Word[] }> {
+/** Con `sinClip` no mira qué sale en cada plano (es lo que más memoria gasta): si el iPhone ya cerró la app preparándolo. */
+export async function prepararEditado(clipId: string, name: string, blob: Blob, prog: Progreso, conSubs = true, sinClip = false): Promise<{ clip: ClipInfo; segments: Segment[]; palabras: Word[] }> {
   const a = await abrir(blob);
   let mono: Float32Array | null = null;
   let hecho: { clip: ClipInfo; segments: Segment[] };
@@ -141,7 +115,7 @@ export async function prepararEditado(clipId: string, name: string, blob: Blob, 
       if (wc) { c.width = wc.canvas.width; c.height = wc.canvas.height; c.getContext('2d')!.drawImage(wc.canvas as CanvasImageSource, 0, 0); }
       lienzos.push(c);
     }
-    const res = await clasificar(lienzos);
+    const res = sinClip ? [] : await clasificar(lienzos);
     const satMid = lienzos.map((c) => (c.width ? huella(c).sat : 1));
     const thumbC = lienzos[Math.min(1, lienzos.length - 1)];
     const thumb = (() => {
