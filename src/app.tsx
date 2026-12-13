@@ -24,7 +24,7 @@ import { esIOS, explicar, revisarCierre, transcribir } from './lib/ai';
 import { claveGroq, guardarClaveGroq, hayNube, probarClave } from './lib/nube';
 import { acabarSubs, guardarPendiente, modoLimpio, pedirSubsLimpio, subsPendientes, type Pendiente } from './lib/subslimpio';
 import { exportar } from './lib/export';
-import { Grabadora } from './lib/grabadora';
+import { Grabadora, abrirMicrofono, sesionGrabar } from './lib/grabadora';
 import { conectarCopia, copiarTodo, desconectarCopia, hayCopia, listaDrive, pausarCopia, recuperarDeDrive, suscribirCopia, urlCopia, type EnDrive, type EstadoCopia } from './lib/copia';
 import { archivoDe, buscarCortes, desdeDe, nVideos, partirClip, ponerTomas, tramosDe } from './lib/cortes';
 import { miniatura } from './lib/analyze';
@@ -936,7 +936,13 @@ function Editor({ id, salir, inicio }: { id: string; salir: () => void; inicio?:
     let partidos = 0;
     try {
       const quieto = () => grabandoVoz || enVoz;
-      const libre = async () => { while (quieto() && !cerrado.current) await new Promise((ok) => setTimeout(ok, 500)); };
+      // mientras espera no lleva la marca: cerrar la app estando en tu voz no es que se haya colgado
+      const libre = async () => {
+        if (!quieto()) return;
+        localStorage.removeItem(MARCA);
+        while (quieto() && !cerrado.current) await new Promise((ok) => setTimeout(ok, 500));
+        if (!cerrado.current) localStorage.setItem(MARCA, pr.id);
+      };
       for (let i = 0; i < pend.length; i++) {
         const c = pend[i];
         await libre();
@@ -1348,9 +1354,19 @@ function PanelVoz({ p, t, cambiar, vozRef, tomasRef, player, setGrab, verVideo }
     desde = Math.max(z0, Math.min(desde, z1 - 0.3));
     // se para sola al llegar a lo siguiente que ya tienes grabado (para no borrarlo sin querer)
     const hasta = Math.min(z1, ...tomas.filter((x) => x.en > desde + 0.05).map((x) => x.en));
+    // el sonido del vídeo se suelta y se avisa al iPhone de que vamos a grabar
+    pl.pause(); pl.soltarSonido(); sesionGrabar(true);
+    setEstado('🎙 Probando el micrófono…');
     let stream: MediaStream;
-    try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: true } }); }
-    catch (e) { setEstado('No puedo usar el micrófono: ' + (e as Error).message); return; }
+    try {
+      const mic = await abrirMicrofono();
+      if (!mic.oye) {
+        mic.stream.getTracks().forEach((x) => x.stop()); sesionGrabar(false);
+        setEstado(`🔇 El micrófono no le da sonido a la app: el iPhone lo da por encendido, pero llega en silencio (lo he probado de tres formas). Prueba esto, en orden: 1) Mira que ninguna otra app esté usando el micrófono (un punto naranja arriba en la pantalla) y que no estés en una llamada. 2) Reinicia el iPhone (apagar y encender). 3) En Ajustes → Apps → Safari → Micrófono, elige «Permitir». Detalle: ${mic.diag}`);
+        return;
+      }
+      stream = mic.stream;
+    } catch (e) { sesionGrabar(false); setEstado('No puedo usar el micrófono: ' + (e as Error).message); return; }
     // mientras grabas, nada pesado por detrás (revisar tus vídeos)
     grabandoVoz = true; pausarCopia(true);
     verVideo();
@@ -1360,7 +1376,7 @@ function PanelVoz({ p, t, cambiar, vozRef, tomasRef, player, setGrab, verVideo }
     const g = new Grabadora(stream);
     let n = 3;
     const iv = window.setInterval(() => { n--; if (n > 0) setCuenta(n); else { clearInterval(iv); empezar(); } }, 1000);
-    cancelar.current = () => { clearInterval(iv); g.cancelar(); grabandoVoz = false; pausarCopia(false); setFase('nada'); };
+    cancelar.current = () => { clearInterval(iv); g.cancelar(); grabandoVoz = false; pausarCopia(false); sesionGrabar(false); setFase('nada'); };
 
     function empezar() {
       let vigila = 0, acabado = false;
@@ -1370,7 +1386,7 @@ function PanelVoz({ p, t, cambiar, vozRef, tomasRef, player, setGrab, verVideo }
         clearInterval(vigila);
         const r = await g.parar();
         pl!.pause(); pl!.silenciar = false;
-        grabandoRef.current = false; grabandoVoz = false; pausarCopia(false); setFase('nada');
+        grabandoRef.current = false; grabandoVoz = false; pausarCopia(false); sesionGrabar(false); setFase('nada');
         const dur = Math.min(r.seg, hasta - desde);
         pl!.seek(Math.min(desde + dur, z1 - 0.01));
         if (dur < 0.3) { setGrab(null); setEstado('Muy corto: no lo guardo. Prueba otra vez.'); return; }
@@ -1481,7 +1497,7 @@ function PanelVoz({ p, t, cambiar, vozRef, tomasRef, player, setGrab, verVideo }
       {pendiente && <div class="tarjeta pendiente">
         <b>🎙 Has grabado de {mmssd(pendiente.en)} a {mmssd(pendiente.en + pendiente.dur)}</b>
         {pendiente.nivel === 'nada'
-          ? <p class="aviso">🔇 <b>No se oye tu voz en esta grabación</b>: el micrófono ha grabado silencio. No la guardes: dale a «Repetir». Si vuelve a pasar, cierra la app del todo (desliza hacia arriba para quitarla) y ábrela otra vez.<br /><small class="suave">Detalle: {pendiente.diag}</small></p>
+          ? <p class="aviso">🔇 <b>No se oye tu voz en esta grabación</b>: el micrófono ha grabado silencio. No la guardes: dale a «Repetir». Si vuelve a pasar: mira que ninguna otra app use el micrófono (un punto naranja arriba en la pantalla) y reinicia el iPhone (apagar y encender).<br /><small class="suave">Detalle: {pendiente.diag}</small></p>
           : <p class="suave">{pendiente.nivel === 'flojito' ? '🔈 Tu voz se oye flojita: si quieres, repítelo más cerca del móvil.' : '🔊 Tu voz se oye bien.'}</p>}
         <div class="fila">
           <button class="btn sec" onClick={ver}>{viendo ? '■ Parar' : '▶ Verlo con mi voz'}</button>

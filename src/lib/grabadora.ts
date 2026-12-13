@@ -19,6 +19,61 @@ export interface Grabado {
   diag: string;
 }
 
+const AC = () => window.AudioContext || (window as any).webkitAudioContext;
+const dormir = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
+
+/** ¿Llega algo de sonido por el micrófono? Si no se puede saber, se da por bueno. */
+async function oyeAlgo(s: MediaStream, ms = 1200): Promise<boolean> {
+  const pista = s.getAudioTracks()[0];
+  if (!pista || pista.readyState !== 'live') return false;
+  let ac: AudioContext | null = null;
+  try {
+    ac = new (AC())();
+    await ac.resume().catch(() => {});
+    const an = ac.createAnalyser();
+    an.fftSize = 2048;
+    ac.createMediaStreamSource(s).connect(an);
+    const d = new Float32Array(an.fftSize);
+    const t0 = performance.now();
+    while (performance.now() - t0 < ms) {
+      await dormir(100);
+      an.getFloatTimeDomainData(d);
+      for (let i = 0; i < d.length; i++) if (Math.abs(d[i]) > 1e-5) return true;
+    }
+    // un micrófono de verdad nunca da ceros exactos: si el sonido corre y solo hay ceros, no llega nada
+    return ac.state !== 'running';
+  } catch { return true; } finally { ac?.close().catch(() => {}); }
+}
+
+/**
+ * Abre el micrófono y comprueba que llega sonido. En el iPhone a veces llega en silencio
+ * (sobre todo en la app de la pantalla de inicio al volver a abrirla): se cierra y se abre de otra forma.
+ */
+export async function abrirMicrofono(): Promise<{ stream: MediaStream; oye: boolean; diag: string }> {
+  const formas: [string, MediaStreamConstraints][] = [
+    ['normal', { audio: true }],
+    ['sin eco', { audio: { echoCancellation: false, noiseSuppression: true } }],
+    ['normal otra vez', { audio: true }],
+  ];
+  const notas: string[] = [];
+  let ultimo: MediaStream | null = null;
+  for (const [i, [nombre, c]] of formas.entries()) {
+    const s = await navigator.mediaDevices.getUserMedia(c);
+    const pista = s.getAudioTracks()[0];
+    const oye = await oyeAlgo(s);
+    notas.push(`${nombre}: ${oye ? 'se oye' : 'silencio'}${pista?.muted ? ' (silenciado)' : ''}`);
+    if (oye) return { stream: s, oye: true, diag: notas.join(' · ') };
+    // se cierra antes de abrirlo de otra forma (con los dos abiertos el iPhone deja los dos en silencio)
+    if (i < formas.length - 1) { s.getTracks().forEach((x) => x.stop()); await dormir(300); } else ultimo = s;
+  }
+  return { stream: ultimo!, oye: false, diag: notas.join(' · ') };
+}
+
+/** En el iPhone: decir que vamos a grabar (y volver a lo normal al acabar). */
+export function sesionGrabar(si: boolean) {
+  try { const ses = (navigator as any).audioSession; if (ses) ses.type = si ? 'play-and-record' : 'auto'; } catch { /* */ }
+}
+
 export class Grabadora {
   private m: MediaRecorder | null = null;
   private trozos: Blob[] = [];

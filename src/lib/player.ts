@@ -173,6 +173,9 @@ export class Player {
 
   setMezcla(b: AudioBuffer | null) { this.mezcla = b; }
 
+  /** Suelta el sonido antes de usar el micrófono (en el iPhone, si no, puede grabar en silencio). Se vuelve a abrir solo al reproducir. */
+  soltarSonido() { this.src?.stop(); this.src = null; this.ac?.close().catch(() => {}); this.ac = null; }
+
   private arrancarAudio() {
     this.src?.stop(); this.src = null;
     this.perf0 = performance.now() - this.t * 1000;
