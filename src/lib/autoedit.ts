@@ -1,4 +1,5 @@
 // Monta el vídeo automáticamente a partir del análisis, siguiendo la fórmula de la cuenta.
+import { volAmbiente } from './ajustes';
 import type { Cat, ClipInfo, FrameInfo, Project, Segment, SectionId, Zoom } from '../types';
 import { INTRO_DUR } from './serie';
 import { prefSecciones } from './aprender';
@@ -296,7 +297,7 @@ export function montar(p: Project): Segment[] {
         focus: [0.5, persona ? 0.35 : 0.5], crop: sujeto ? 1.06 : 1, bw: false, sujeto,
         // en la preparación se oye un poco el sonido real (batidor, vertido): el "ASMR" engancha
         // en la intro solo suena tu intro (voz + máquina de escribir)
-        clipVol: pl.fija ? 0 : pl.section === 'preparacion' && e.speed === 1 ? 0.4 : 0.15,
+        clipVol: pl.fija ? 0 : pl.section === 'preparacion' && e.speed === 1 ? 0.4 : volAmbiente(),
       });
       const u = usado.get(e.m.clip.id) ?? [];
       u.push([e.start, e.start + e.dur * e.speed]);

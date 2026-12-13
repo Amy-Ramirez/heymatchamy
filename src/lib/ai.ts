@@ -6,6 +6,7 @@ import {
 import textEmb from './clip-text.json';
 import rasgosEmb from './clip-rasgos.json';
 import type { Cat, Word } from '../types';
+import { INVENTADO, SR, sinBucles, trozosDeVoz } from './oido';
 
 env.allowLocalModels = false;
 env.useBrowserCache = true;
@@ -106,24 +107,32 @@ let asr: any = null;
 let asrLigero = false;
 const EN_CURSO = 'transcribiendo', LIGERO = 'transcriptorLigero';
 
-/**
- * ¿Se cerró la app la última vez a mitad de escuchar tu voz? (en el iPhone es por falta de memoria).
- * Si pasó, desde entonces se usa el transcriptor ligero, que gasta mucha menos memoria.
- */
+// el transcriptor «tiny» entiende muy mal el español (y se queda repitiendo frases): ya no se usa
+if (typeof localStorage !== 'undefined') localStorage.removeItem(LIGERO);
+// y se borran del móvil los transcriptores de antes (ocupan más de 100 MB)
+if (typeof caches !== 'undefined') caches.open('transformers-cache').then(async (c) => {
+  for (const r of await c.keys()) {
+    if (/whisper-tiny/.test(r.url) || /whisper-base_timestamped\/.*\/(encoder_model\.onnx|decoder_model_merged_q4\.onnx)$/.test(r.url)) await c.delete(r);
+  }
+}).catch(() => { /* */ });
+
+/** ¿Se cerró la app la última vez a mitad de escuchar tu voz? (en el iPhone es por falta de memoria). */
 export function revisarCierre(): boolean {
   if (!localStorage.getItem(EN_CURSO)) return false;
   localStorage.removeItem(EN_CURSO);
-  if (esIOS) localStorage.setItem(LIGERO, '1');
   return true;
 }
-export const transcriptorLigero = () => esIOS && !!localStorage.getItem(LIGERO);
 
+/**
+ * El transcriptor: el «small» de Whisper, que entiende bien el español (unos 250 MB, se descarga una vez).
+ * Con `ligero`, el «base» (75 MB y menos memoria, pero se equivoca más): solo si el iPhone se queda sin memoria con el bueno.
+ * Los dos en q8 (8 bits): la mitad de memoria que el normal y casi igual de bien.
+ */
 export async function cargarWhisper(p?: Progreso, ligero = false) {
   if (asr && asrLigero !== ligero) { try { await asr.dispose?.(); } catch { /* */ } asr = null; }
   if (!asr) {
-    asr = await pipeline('automatic-speech-recognition', ligero ? 'onnx-community/whisper-tiny_timestamped' : 'onnx-community/whisper-base_timestamped', {
-      // en el iPhone, el codificador ligero (q8): con el completo Safari se queda sin memoria y cierra la app
-      dtype: { encoder_model: esIOS ? 'q8' : 'fp32', decoder_model_merged: 'q4' } as any,
+    asr = await pipeline('automatic-speech-recognition', ligero ? 'onnx-community/whisper-base_timestamped' : 'onnx-community/whisper-small_timestamped', {
+      dtype: { encoder_model: 'q8', decoder_model_merged: 'q8' } as any,
       progress_callback: cbDescarga('el transcriptor de voz', p),
     });
     asrLigero = ligero;
@@ -131,26 +140,62 @@ export async function cargarWhisper(p?: Progreso, ligero = false) {
   return asr;
 }
 
-export async function transcribir(audio16k: Float32Array, p?: Progreso, ligero?: boolean): Promise<Word[]> {
-  revisarCierre();
-  // marca «escuchando»: si el iPhone cierra la app a mitad, la próxima vez se usa el transcriptor ligero
-  localStorage.setItem(EN_CURSO, String(Date.now()));
-  try { return await escuchar(audio16k, p, ligero ?? transcriptorLigero()); } finally { localStorage.removeItem(EN_CURSO); }
+/** Lo que se dice en un audio (16 kHz), palabra a palabra. */
+export async function transcribir(audio16k: Float32Array, p?: Progreso, ligero = false): Promise<Word[]> {
+  return (await transcribirVarios([audio16k], p, ligero))[0];
 }
 
-async function escuchar(audio16k: Float32Array, p: Progreso | undefined, ligero: boolean): Promise<Word[]> {
-  const t = await cargarWhisper(p, ligero);
-  p?.('Escuchando tu voz…');
-  const r = await t(audio16k, {
-    language: 'spanish', task: 'transcribe', return_timestamps: 'word', chunk_length_s: 30, stride_length_s: 5,
+/**
+ * Lo que se dice en varios audios, cargando el transcriptor una sola vez (cargarlo es lo que más tarda).
+ * Al acabar lo suelta: en el iPhone la memoria es justa.
+ */
+export async function transcribirVarios(audios: Float32Array[], p?: Progreso, ligero = false): Promise<Word[][]> {
+  revisarCierre();
+  // marca «escuchando»: así se sabe si el iPhone cierra la app a mitad
+  localStorage.setItem(EN_CURSO, String(Date.now()));
+  try {
+    const t = await cargarWhisper(p, ligero);
+    const trozos = audios.map(trozosDeVoz);
+    const total = trozos.reduce((s, x) => s + x.length, 0);
+    let hechos = 0;
+    const res: Word[][] = [];
+    for (const [i, x] of audios.entries()) {
+      const out: Word[] = [];
+      for (const [a, b] of trozos[i]) {
+        p?.(total > 1 ? `Escuchando tu voz (${hechos + 1} de ${total})…` : 'Escuchando tu voz…', hechos / total);
+        const ws = await oir(t, x, a, b, false);
+        const u = out[out.length - 1];
+        out.push(...ws.filter((w) => !u || w.a >= u.a + 0.02));
+        hechos++;
+      }
+      res.push(out);
+    }
+    p?.('Escuchando tu voz…', 1);
+    return res;
+  } finally {
+    localStorage.removeItem(EN_CURSO);
+    try { await asr?.dispose?.(); } catch { /* */ }
+    asr = null;
+  }
+}
+
+/** Escucha un trozo (de a a b segundos) del audio. */
+async function oir(t: any, x: Float32Array, a: number, b: number, otraVez: boolean): Promise<Word[]> {
+  const r = await t(x.subarray(Math.floor(a * SR), Math.ceil(b * SR)), {
+    language: 'spanish', task: 'transcribe', return_timestamps: 'word',
+    // tope de palabras para lo que dura (un bucle no puede ser infinito); a la segunda, sin repetir grupos de palabras
+    max_new_tokens: Math.min(440, Math.round((b - a) * 9 + 24)),
+    ...(otraVez ? { no_repeat_ngram_size: 4 } : {}),
   });
-  // libera el transcriptor en cuanto termina: en el iPhone la memoria es justa
-  try { await asr?.dispose?.(); } catch { /* */ }
-  asr = null;
   const chunks: { text: string; timestamp: [number, number | null] }[] = r.chunks ?? [];
-  return chunks
-    .map((c) => ({ w: c.text.trim(), a: c.timestamp[0], b: c.timestamp[1] ?? c.timestamp[0] + 0.3 }))
-    .filter((x) => x.w);
+  let ws = chunks
+    .map((c) => ({ w: c.text.trim(), a: +(a + c.timestamp[0]).toFixed(3), b: +(a + (c.timestamp[1] ?? c.timestamp[0] + 0.3)).toFixed(3) }))
+    .filter((w) => w.w && w.a < b + 0.3);
+  if (INVENTADO.test(ws.map((w) => w.w).join(' ')) && ws.length < 8) ws = [];
+  const s = sinBucles(ws);
+  // se ha quedado en bucle: lo que falta se escucha otra vez, aparte
+  if (s.desde !== undefined && !otraVez && b - s.desde > 1) return [...s.ws, ...await oir(t, x, Math.max(a, s.desde - 0.1), b, true)];
+  return s.ws;
 }
 
 /** Libera memoria (importante en iPhone). */

@@ -3,7 +3,7 @@
 import { esIOS } from './ai';
 
 const CLAVE = 'subsPendientes';
-export interface Pendiente { pid: string; intentos: number; tab?: string; t?: number }
+export interface Pendiente { pid: string; intentos: number; tab?: string; t?: number; todas?: boolean }
 
 /** En el iPhone siempre; en el ordenador solo si se pide (para probarlo). */
 export const modoLimpio = () => esIOS || !!localStorage.getItem('subsLimpio');
@@ -15,7 +15,7 @@ export function guardarPendiente(x: Pendiente) { localStorage.setItem(CLAVE, JSO
 export function acabarSubs() { localStorage.removeItem(CLAVE); }
 
 /** Recarga la app para poner los subtítulos que faltan; al acabar vuelve a esta pestaña y a este instante. */
-export function pedirSubsLimpio(pid: string, volver: { tab?: string; t?: number } = {}) {
+export function pedirSubsLimpio(pid: string, volver: { tab?: string; t?: number; todas?: boolean } = {}) {
   guardarPendiente({ pid, intentos: 0, ...volver });
   location.reload();
 }

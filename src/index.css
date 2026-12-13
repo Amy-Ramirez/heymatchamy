@@ -103,9 +103,12 @@ textarea { resize: vertical; }
 .galeria { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 6px; }
 .galeria img { width: 54px; height: 96px; object-fit: cover; border-radius: 8px; border: 3px solid transparent; flex: 0 0 auto; cursor: pointer; }
 .galeria img.on { border-color: var(--matcha); }
-.subs { line-height: 2; }
-.subs span { padding: 3px 2px; border-radius: 4px; cursor: pointer; }
-.subs span:active { background: var(--matcha); }
+/* corregir los subtítulos escribiendo */
+.texto-subs textarea { width: 100%; box-sizing: border-box; font: inherit; font-size: 16px; line-height: 1.5; padding: 10px 12px; border: 1px solid #ccc; border-radius: 10px; resize: vertical; background: #fff; }
+.texto-subs textarea:focus { outline: 2px solid var(--matcha); border-color: transparent; }
+.texto-subs .fila { margin-top: 6px; }
+details.corregir { margin: 10px 0; }
+details.corregir > summary { cursor: pointer; font-weight: 700; padding: 6px 0; }
 .estado { background: var(--crema); color: #26461c; padding: 10px 12px; border-radius: 10px; font-size: 14px; }
 .aviso { background: #fff3cd; color: #6a5300; padding: 10px 12px; border-radius: 10px; font-size: 14px; }
 .resultado { width: 100%; max-height: 60dvh; border-radius: 12px; background: #000; }
@@ -292,8 +295,8 @@ audio { width: 100%; margin: 6px 0; }
 .dejado { position: absolute; top: -2px; bottom: -2px; width: 3px; margin-left: -1px; background: #ff5c5c; border-radius: 2px; z-index: 3; pointer-events: none; }
 .dejado span { position: absolute; left: 6px; top: 50%; transform: translateY(-50%); white-space: nowrap; font-size: 10px; font-weight: 700; color: #ff9b9b; }
 .pista-subs { position: relative; height: 24px; margin-top: 6px; }
-.subs { position: absolute; top: 0; height: 22px; background: #6c5ce7; color: #fff; border-radius: 6px; font-size: 10px; font-weight: 700; display: flex; align-items: center; padding: 0 6px; box-sizing: border-box; cursor: pointer; white-space: nowrap; overflow: hidden; }
-.subs.on { outline: 3px solid #fff; z-index: 2; }
+.pista-subs .subs { position: absolute; top: 0; height: 22px; background: #6c5ce7; color: #fff; border-radius: 6px; font-size: 10px; font-weight: 700; display: flex; align-items: center; padding: 0 6px; box-sizing: border-box; cursor: pointer; white-space: nowrap; overflow: hidden; }
+.pista-subs .subs.on { outline: 3px solid #fff; z-index: 2; }
 .palabras-voz { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 10px; }
 .palabras-voz button { border: 1px solid #d6e5cf; background: #fff; border-radius: 8px; padding: 4px 7px; font-size: 13px; }
 .palabras-voz button.on { background: #7fb069; color: #fff; border-color: #7fb069; }
@@ -305,3 +308,5 @@ audio { width: 100%; margin: 6px 0; }
 .subs-limpio { max-width: 360px; text-align: center; }
 .subs-limpio .barra { height: 8px; background: #eee; border-radius: 4px; overflow: hidden; margin: 10px 0; }
 .subs-limpio .barra div { height: 100%; background: #7fb069; }
+.tarjeta.generar { margin: 10px 0; }
+.tarjeta.generar p { margin: 4px 0 8px; }

@@ -20,6 +20,13 @@ export function ajustes(): Ajustes {
   try { return { ...DEF, ...JSON.parse(localStorage.getItem('ajustes') || '{}') }; } catch { return { ...DEF }; }
 }
 
+/** Volumen del sonido de la cafetería en los clips (lo que se oye de fondo), para los vídeos nuevos: 5 % si no lo cambias. */
+export function volAmbiente(): number {
+  const v = parseFloat(localStorage.getItem('volAmbiente') ?? '');
+  return isFinite(v) ? v : 0.05;
+}
+export function guardarVolAmbiente(v: number) { localStorage.setItem('volAmbiente', String(v)); }
+
 export function guardarAjustes(a: Partial<Ajustes>) {
   localStorage.setItem('ajustes', JSON.stringify({ ...ajustes(), ...a }));
 }

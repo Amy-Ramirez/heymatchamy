@@ -558,7 +558,7 @@ export function EditarPlano({ p, seg, t, cambiar, cerrar, blob, verEn }: { p: Pr
       <label class="campo"><span>🔊 Volumen del sonido del clip: {Math.round(seg.clipVol * 100)} %</span>
         <input type="range" min={0} max={3} step={0.05} value={seg.clipVol} onInput={(e) => mod((s) => { s.clipVol = +(e.target as HTMLInputElement).value; })} /></label>
       <div class="chips">
-        {[0, 0.15, 1, 2, 3].map((v) => <button class={Math.abs(seg.clipVol - v) < 0.01 ? 'chip on' : 'chip'} onClick={() => mod((s) => { s.clipVol = v; })}>{v === 0 ? '🔇 Sin sonido' : `${Math.round(v * 100)} %`}</button>)}
+        {[0, 0.05, 0.15, 1, 2, 3].map((v) => <button class={Math.abs(seg.clipVol - v) < 0.01 ? 'chip on' : 'chip'} onClick={() => mod((s) => { s.clipVol = v; })}>{v === 0 ? '🔇 Sin sonido' : `${Math.round(v * 100)} %`}</button>)}
       </div>
       {seg.speed !== 1 && seg.clipVol > 0 && <small class="suave">Con la velocidad cambiada no se oye el sonido del clip (sonaría raro). Ponlo a 1× para oírlo.</small>}
 

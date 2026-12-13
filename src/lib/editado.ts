@@ -79,7 +79,10 @@ export function corregirSubs(ws: Word[], nombres: string[]): Word[] {
         const trozo = out.slice(i, i + k);
         const junto = sinTildes(trozo.map((w) => w.w).join(''));
         const tope = objetivo.length < 6 ? 0 : Math.floor(objetivo.length / 4);
-        if (junto.length < 3 || lev(junto, objetivo) > tope || junto === objetivo && trozo.map((w) => w.w).join(' ').replace(/[.,!?…]+$/, '') === nombre) continue;
+        const dist = lev(junto, objetivo);
+        if (junto.length < 3 || dist > tope || junto === objetivo && trozo.map((w) => w.w).join(' ').replace(/[.,!?…]+$/, '') === nombre) continue;
+        // no comerse la palabra de al lado («un iced matcha latte» no es el nombre entero)
+        if (k > 1 && [trozo.slice(1), trozo.slice(0, -1)].some((x) => lev(sinTildes(x.map((w) => w.w).join('')), objetivo) <= dist)) continue;
         const punt = (trozo[k - 1].w.match(/[.,!?…]+$/) ?? [''])[0];
         const pal = nombre.split(/\s+/);
         // reparte el nombre en las palabras que ocupaba (para no descuadrar los tiempos)
@@ -93,8 +96,10 @@ export function corregirSubs(ws: Word[], nombres: string[]): Word[] {
   return out;
 }
 
-export async function prepararEditado(clipId: string, name: string, blob: Blob, prog: Progreso): Promise<{ clip: ClipInfo; segments: Segment[]; palabras: Word[] }> {
+export async function prepararEditado(clipId: string, name: string, blob: Blob, prog: Progreso, conSubs = true): Promise<{ clip: ClipInfo; segments: Segment[]; palabras: Word[] }> {
   const a = await abrir(blob);
+  let mono: Float32Array | null = null;
+  let hecho: { clip: ClipInfo; segments: Segment[] };
   try {
     const dur = a.dur;
     // 1) cortes: fotogramas pequeñitos cada 0,2 s y dónde cambia de golpe la imagen
@@ -153,17 +158,27 @@ export async function prepararEditado(clipId: string, name: string, blob: Blob, 
       else if (k >= planos.length - 2 && satMid[k] < 0.06) section = 'tomas';  // final en blanco y negro
       return { id: uid(), clipId, section, start: +x.toFixed(3), dur: +(y - x).toFixed(3), speed: 1, zoom: 'fijo', focus: [0.5, 0.5], crop: 1, bw: false, clipVol: 1 };
     });
-    // 5) subtítulos con tu voz del propio vídeo
-    let palabras: Word[] = [];
-    if (a.hasAudio) {
-      prog('Escuchando tu voz para los subtítulos…', 0.6);
-      const mono = await audioMono(a, 0, dur, 16000);
-      palabras = await transcribir(mono, (m) => prog(m, 0.75));
-      palabras = recortarSubs(palabras, segments);
+    // 5) el sonido, para los subtítulos con tu voz del propio vídeo
+    if (a.hasAudio && conSubs) {
+      prog('Sacando el sonido de tu vídeo…', 0.55);
+      mono = await audioMono(a, 0, dur, 16000);
     }
     const clip: ClipInfo = { id: clipId, name, dur, w: a.w, h: a.h, hasAudio: a.hasAudio, thumb, frames: [], audio: [] };
-    return { clip, segments, palabras };
+    hecho = { clip, segments };
   } finally {
     a.input.dispose?.();
   }
+  // con el vídeo ya cerrado (deja memoria al transcriptor)
+  let palabras: Word[] = [];
+  if (mono) {
+    prog('Escuchando tu voz para los subtítulos…', 0.6);
+    palabras = recortarSubs(await transcribir(mono, (m, f) => prog(m, 0.6 + 0.38 * (f ?? 0))), hecho.segments);
+  }
+  return { ...hecho, palabras };
+}
+
+/** Saca el sonido del vídeo ya editado (a 16 kHz, para el transcriptor) y lo cierra. */
+export async function sonidoDe(blob: Blob): Promise<Float32Array | null> {
+  const a = await abrir(blob);
+  try { return a.hasAudio ? await audioMono(a, 0, a.dur, 16000) : null; } finally { a.input.dispose?.(); }
 }
