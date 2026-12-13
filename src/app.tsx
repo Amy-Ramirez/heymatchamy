@@ -24,6 +24,8 @@ import { esIOS, explicar, revisarCierre, transcribir } from './lib/ai';
 import { claveGroq, guardarClaveGroq, hayNube, probarClave } from './lib/nube';
 import { acabarSubs, guardarPendiente, modoLimpio, pedirSubsLimpio, subsPendientes, type Pendiente } from './lib/subslimpio';
 import { exportar } from './lib/export';
+import { Grabadora } from './lib/grabadora';
+import { conectarCopia, copiarTodo, desconectarCopia, hayCopia, listaDrive, pausarCopia, recuperarDeDrive, suscribirCopia, urlCopia, type EnDrive, type EstadoCopia } from './lib/copia';
 import { archivoDe, buscarCortes, desdeDe, nVideos, partirClip, ponerTomas, tramosDe } from './lib/cortes';
 import { miniatura } from './lib/analyze';
 import { abrir, fotogramas } from './lib/media';
@@ -159,6 +161,12 @@ function Inicio({ abrir, nuevo, editado, ajustes: irAjustes }: { abrir: (p: Proj
   return (
     <div class="pant">
       <header class="cab"><button class="mini ajustes" onClick={irAjustes} aria-label="Ajustes">⚙️</button><h1>🍵 heymatchamy</h1><p>Tu estudio de vídeos de matcha</p></header>
+      {!hayCopia() && <div class="tarjeta aviso-intro" onClick={irAjustes}>
+        <b>☁️ Tus vídeos aún no tienen copia de seguridad</b>
+        <p>Si el iPhone borra la app, se pierde todo. Conecta tu Google Drive (una vez) y se copia solo cada vez que cambias algo.</p>
+        <span class="enlace">Conectar en Ajustes ›</span>
+      </div>}
+      {hayCopia() && <EstadoDrive />}
       {!intro && <div class="tarjeta aviso-intro" onClick={irAjustes}>
         <b>🎙 Falta un paso (solo una vez)</b>
         <p>Sube tu vídeo del Día 1 en Ajustes: copio de ahí tu voz diciendo «21 días probando matchas» con la máquina de escribir, y así todos los vídeos empiezan igual.</p>
@@ -192,7 +200,7 @@ function Inicio({ abrir, nuevo, editado, ajustes: irAjustes }: { abrir: (p: Proj
           );
         })}
       </div>
-      <p class="pie">Tus vídeos se quedan en este móvil. Nada se sube a internet.<br />Versión del {__VERSION__}</p>
+      <p class="pie">Tus vídeos se quedan en este móvil{hayCopia() ? ', con copia en tu Google Drive' : ''}.<br />Versión del {__VERSION__}</p>
     </div>
   );
 }
@@ -211,6 +219,100 @@ function ListaPlanos() {
       <li><b>Cómo lo preparan</b>: el barista, el batidor, el vertido.</li>
       <li><b>La parte graciosa</b>: deja grabando mientras charlas o te ríes.</li>
     </ol>
+  );
+}
+
+/** Cuánto hace de algo, en corto. */
+const haceCuanto = (t: number) => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'ahora mismo' : m < 60 ? `hace ${m} min` : m < 60 * 24 ? `hace ${Math.round(m / 60)} h` : `hace ${Math.round(m / 1440)} días`; };
+
+function textoCopia(e: EstadoCopia) {
+  if (e.subiendo) return `☁️ Copiando en tu Drive${e.ahora ? `: ${e.ahora}` : '…'} · faltan ${e.falta}`;
+  if (e.error) return `⏳ ${e.error}${e.falta ? ` (faltan ${e.falta})` : ''}`;
+  if (e.falta) return `⏳ Faltan ${e.falta} por copiar: se copian solos con la app abierta.`;
+  return `✅ Todo copiado en tu Drive${e.ultimo ? ` · ${haceCuanto(e.ultimo)}` : ''}`;
+}
+
+/** Una línea en el inicio: cómo va la copia en tu Drive. */
+function EstadoDrive() {
+  const [e, setE] = useState<EstadoCopia | null>(null);
+  useEffect(() => suscribirCopia(setE), []);
+  return e ? <p class="copia-estado">{textoCopia(e)}</p> : null;
+}
+
+/** Conectar tu Google Drive (con un script tuyo) y recuperar lo que hay en él. */
+function ConfigCopia() {
+  const [e, setE] = useState<EstadoCopia | null>(null);
+  useEffect(() => suscribirCopia(setE), []);
+  const [url, setUrl] = useState('');
+  const [msg, setMsg] = useState('');
+  const [codigo, setCodigo] = useState('');
+  const [probando, setProbando] = useState(false);
+  const [lista, setLista] = useState<EnDrive[] | null>(null);
+  const [rec, setRec] = useState('');
+  const DIR = 'amy-ramirez.github.io/heymatchamy/copia-drive.txt';
+  useEffect(() => { fetch(import.meta.env.BASE_URL + 'copia-drive.txt').then((r) => r.text()).then(setCodigo).catch(() => {}); }, []);
+  async function copiarCodigo() {
+    try { await navigator.clipboard.writeText(codigo); setMsg('✅ Código copiado. Pégalo en script.google.com.'); }
+    catch { setMsg('No he podido copiarlo: mantén el dedo sobre el código, «Seleccionar todo» y «Copiar».'); }
+  }
+  async function conectar() {
+    setProbando(true); setMsg('Comprobando tu script…');
+    try {
+      await conectarCopia(url); setUrl('');
+      const ps = await listarProyectos();
+      setMsg(ps.length ? '✅ Conectado. Ya se está copiando todo en tu Drive (con la app abierta).' : '✅ Conectado. Mira abajo lo que tienes en tu Drive para traerlo al móvil.');
+      if (!ps.length) verDrive();
+    } catch (x) { setMsg((x as Error).message); } finally { setProbando(false); }
+  }
+  async function verDrive() {
+    setRec('Mirando tu Drive…'); setLista(null);
+    try { setLista(await listaDrive()); setRec(''); } catch (x) { setRec('No he podido mirar tu Drive: ' + (x as Error).message); }
+  }
+  async function traer(ids: string[]) {
+    for (const [i, id] of ids.entries()) {
+      try { await recuperarDeDrive(id, (m) => setRec(`${ids.length > 1 ? `Vídeo ${i + 1} de ${ids.length}: ` : ''}${m}`)); }
+      catch (x) { setRec('No he podido traerlo: ' + (x as Error).message); return; }
+    }
+    setRec(`✅ ${ids.length === 1 ? 'Ya está' : 'Ya están'} en el móvil: míralo en «Tus vídeos».`);
+    setLista(await listaDrive().catch(() => lista));
+  }
+  if (!e) return null;
+  if (e.activa) return (
+    <div class="groq">
+      <p>{textoCopia(e)}</p>
+      <p class="suave">Se copia todo lo de la app (tus clips, tu voz, la música y cada cambio) en la carpeta «heymatchamy - copia de seguridad» de tu Drive. Si algún día se borra la app, desde aquí lo traes de vuelta.</p>
+      <button class="btn" onClick={verDrive}>📥 Traer vídeos de mi Drive</button>
+      {rec && <p class="estado">{rec}</p>}
+      {lista && !lista.length && <p class="suave">Todavía no hay nada copiado en tu Drive.</p>}
+      {lista && lista.length > 0 && <>
+        {lista.some((x) => !x.enMovil) && <button class="btn sec" onClick={() => traer(lista.filter((x) => !x.enMovil).map((x) => x.id))}>Traer todos los que faltan ({lista.filter((x) => !x.enMovil).length})</button>}
+        <div class="lista">{lista.map((x) => (
+          <div class="item"><div class="item-main"><div class="ph">🍵</div><div><b>{x.lugar || 'Sin nombre'}</b><br /><span class="suave">{x.dia ? `Día ${x.dia} · ` : ''}{new Date(x.creado).toLocaleDateString('es-ES')} · {x.mb} MB · {x.enMovil ? 'ya está en el móvil' : 'no está en el móvil'}</span></div></div>
+            <button class="mini" onClick={() => { if (!x.enMovil || confirm(`«${x.lugar || 'Este vídeo'}» ya está en el móvil. ¿Lo cambio por el de tu Drive?`)) traer([x.id]); }}>📥</button></div>
+        ))}</div>
+      </>}
+      <button class="btn sec" onClick={() => { copiarTodo(); setMsg('Lo reviso todo y subo lo que falte.'); }}>🔄 Comprobar que está todo copiado</button>
+      {msg && <p class="estado">{msg}</p>}
+      <button class="btn sec" onClick={() => { if (confirm('¿Desconecto tu Google Drive? Lo que ya está copiado se queda en tu Drive, pero lo nuevo ya no se copiará.')) { desconectarCopia(); setMsg(''); setLista(null); } }}>Desconectar</button>
+      <small class="suave">Script conectado: {urlCopia().slice(0, 48)}…</small>
+    </div>
+  );
+  return (
+    <div class="groq">
+      <p class="suave">Una vez y tarda 5 minutos: creas en tu cuenta de Google un script que guarda las copias en tu Drive. Es tuyo: solo escribe en la carpeta «heymatchamy - copia de seguridad».</p>
+      <ol class="pasos">
+        <li>Mejor en el ordenador: abre <a href="https://script.google.com/home/projects/create" target="_blank" rel="noopener noreferrer">script.google.com</a> con tu Gmail personal (si no se abre un proyecto, pulsa «Nuevo proyecto»).</li>
+        <li>Borra lo que hay escrito y pega el código de abajo (en el ordenador está en <b>{DIR}</b>). Pulsa 💾 para guardar.</li>
+        <li>Pulsa <b>Implementar → Nueva implementación</b>. En la rueda ⚙️ elige <b>Aplicación web</b>; en «Quién tiene acceso», <b>Cualquier usuario</b>. Pulsa <b>Implementar</b>.</li>
+        <li>Pulsa <b>Autorizar acceso</b> y elige tu cuenta. Google avisa de que no está verificada (es tuya): <b>Configuración avanzada → Ir a … (no seguro) → Permitir</b>.</li>
+        <li>Copia la <b>URL de la aplicación web</b> (acaba en /exec), pégala aquí y pulsa <b>Conectar</b>.</li>
+      </ol>
+      <button class="btn sec" disabled={!codigo} onClick={copiarCodigo}>📋 Copiar el código</button>
+      <textarea class="codigo" readOnly value={codigo} rows={5} />
+      <input type="url" autocomplete="off" placeholder="https://script.google.com/macros/s/…/exec" value={url} onInput={(x) => setUrl((x.target as HTMLInputElement).value)} />
+      <button class="btn" disabled={!url.trim() || probando} onClick={conectar}>{probando ? 'Comprobando…' : '🔗 Conectar'}</button>
+      {msg && <p class="estado">{msg}</p>}
+    </div>
   );
 }
 
@@ -238,6 +340,10 @@ function PantAjustes({ volver }: { volver: () => void }) {
     <div class="pant">
       <button class="volver" onClick={volver}>‹ Volver</button>
       <h1>Ajustes</h1>
+      <div class="tarjeta">
+        <h3>☁️ Copia de seguridad en tu Google Drive</h3>
+        <ConfigCopia />
+      </div>
       <div class="tarjeta">
         <h3>✍️ Subtítulos con Groq</h3>
         <ConfigGroq />
@@ -725,6 +831,8 @@ const editorVivo: { id: string | null; cambiar: Cambiar | null } = { id: null, c
 const escribirEn = (pid: string, fn: (q: Project) => void) => editorVivo.id === pid && editorVivo.cambiar ? editorVivo.cambiar(fn) : actualizarProyecto(pid, fn);
 /** Solo se escucha una voz a la vez (dos a la vez dejan al iPhone sin memoria). */
 let escuchandoVoz = false;
+/** Grabando tu voz: mientras, no se hace nada pesado por detrás. */
+let grabandoVoz = false;
 
 function Editor({ id, salir, inicio }: { id: string; salir: () => void; inicio?: InicioEditor }) {
   const [p, setP] = useState<Project | null>(null);
@@ -825,7 +933,9 @@ function Editor({ id, salir, inicio }: { id: string; salir: () => void; inicio?:
     localStorage.setItem(MARCA, pr.id);
     let partidos = 0;
     try {
+      const libre = async () => { while (grabandoVoz && !cerrado.current) await new Promise((ok) => setTimeout(ok, 500)); };
       for (const c of pend) {
+        await libre();
         if (cerrado.current) return;
         const b = m.get(c.id);
         if (!b) continue;
@@ -837,6 +947,7 @@ function Editor({ id, salir, inicio }: { id: string; salir: () => void; inicio?:
           if (tramos.length > 1 || tramos[0][0] > 0.01) for await (const wc of fotogramas(a, tramos.map(([x, y]) => (x + y) / 2), 180)) thumbs.push(wc ? miniatura(wc.canvas) : c.thumb);
           piezas = partirClip(c, tramos, thumbs);
         } finally { a.input.dispose?.(); }
+        await libre();
         if (cerrado.current) return;
         if (piezas.length > 1 || piezas[0]?.desde) {
           for (const z of piezas) { m.set(z.id, b); pl.current?.anadirVideo(z.id, b); }
@@ -1206,7 +1317,7 @@ function PanelVoz({ p, t, cambiar, vozRef, tomasRef, player, setGrab, verVideo }
   const [nube, setNube] = useState(hayNube());
   // si se cerró la app la última vez mientras escuchaba tu voz (en el ordenador; en el iPhone lo lleva la pantalla de subtítulos)
   const [cerro] = useState(() => revisarCierre());
-  const rec = useRef<MediaRecorder | null>(null);
+  const rec = useRef<(() => void) | null>(null);
   const cancelar = useRef<() => void>(() => {});
   const grabandoRef = useRef(false);
   const parar = useRef<() => void>(() => {});
@@ -1221,7 +1332,7 @@ function PanelVoz({ p, t, cambiar, vozRef, tomasRef, player, setGrab, verVideo }
 
   // ---- grabar mientras ves el vídeo (sin sonido), desde un punto exacto
   async function grabar(desde: number) {
-    if (fase === 'grabando') { rec.current?.stop(); return; }
+    if (fase === 'grabando') { rec.current?.(); return; }
     if (fase === 'cuenta') { cancelar.current(); return; }
     const pl = player.current;
     if (!pl) return;
@@ -1231,48 +1342,51 @@ function PanelVoz({ p, t, cambiar, vozRef, tomasRef, player, setGrab, verVideo }
     let stream: MediaStream;
     try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: true } }); }
     catch (e) { setEstado('No puedo usar el micrófono: ' + (e as Error).message); return; }
+    // mientras grabas, nada pesado por detrás (revisar tus vídeos)
+    grabandoVoz = true; pausarCopia(true);
     verVideo();
     pl.pause(); pl.seek(desde + 0.01);
     // cuenta atrás con el vídeo parado justo donde empieza, para que sepas qué viene
     setFase('cuenta'); setCuenta(3); setEstado('');
+    const g = new Grabadora(stream);
     let n = 3;
     const iv = window.setInterval(() => { n--; if (n > 0) setCuenta(n); else { clearInterval(iv); empezar(); } }, 1000);
-    cancelar.current = () => { clearInterval(iv); stream.getTracks().forEach((x) => x.stop()); setFase('nada'); };
+    cancelar.current = () => { clearInterval(iv); g.cancelar(); grabandoVoz = false; pausarCopia(false); setFase('nada'); };
 
     function empezar() {
-      const tipo = MediaRecorder.isTypeSupported('audio/mp4') ? 'audio/mp4' : 'audio/webm';
-      const m = new MediaRecorder(stream, { mimeType: tipo });
-      const trozos: Blob[] = [];
-      let vigila = 0, t0 = 0;
-      m.ondataavailable = (e) => trozos.push(e.data);
-      m.onstart = () => {
+      let vigila = 0, acabado = false;
+      const acabar = async () => {
+        if (acabado) return;
+        acabado = true;
+        clearInterval(vigila);
+        const r = await g.parar();
+        pl!.pause(); pl!.silenciar = false;
+        grabandoRef.current = false; grabandoVoz = false; pausarCopia(false); setFase('nada');
+        const dur = Math.min(r.seg, hasta - desde);
+        pl!.seek(Math.min(desde + dur, z1 - 0.01));
+        if (dur < 0.3) { setGrab(null); setEstado('Muy corto: no lo guardo. Prueba otra vez.'); return; }
+        if (!r.buf || !r.blob || r.buf.duration < 0.3) {
+          setGrab(null);
+          setEstado(`No se ha grabado tu voz: el iPhone no ha dejado usar el micrófono. Cierra la app del todo (desliza hacia arriba para quitarla) y ábrela otra vez. Detalle: ${r.diag}`);
+          return;
+        }
+        const d = +Math.min(r.buf.duration, dur + 0.2, hasta - desde).toFixed(3);
+        setGrab({ a: desde, b: desde + d, pend: true });
+        setPendiente({ blob: r.blob, buf: r.buf, en: desde, dur: d, url: URL.createObjectURL(r.blob) });
+        if (r.pico < 0.003) setEstado(`Casi no se oye nada en lo que has grabado: escúchalo con ▶ antes de guardarlo. Detalle: ${r.diag}`);
+      };
+      g.empezar(() => {
         pl!.pause(); pl!.silenciar = true; pl!.seek(desde + 0.01); pl!.play();
-        t0 = performance.now();
+        const t0 = performance.now();
         vigila = window.setInterval(() => {
           const s = (performance.now() - t0) / 1000;
           setSeg(s); setGrab({ a: desde, b: Math.min(hasta, desde + s), pend: false });
-          if ((!pl!.playing || pl!.t >= hasta - 0.05) && m.state === 'recording') m.stop();
+          // al llegar a lo siguiente, o si paras el vídeo (pero nunca nada más empezar)
+          if (s >= hasta - desde - 0.05 || (!pl!.playing && s > 1)) acabar();
         }, 100);
-      };
-      m.onstop = async () => {
-        clearInterval(vigila);
-        const dur = Math.min((performance.now() - t0) / 1000, hasta - desde);
-        pl!.pause(); pl!.silenciar = false;
-        stream.getTracks().forEach((x) => x.stop());
-        grabandoRef.current = false; setFase('nada');
-        pl!.seek(Math.min(desde + dur, z1 - 0.01));
-        try {
-          const blob = new Blob(trozos, { type: tipo });
-          const buf = await decodificar(blob);
-          if (buf.duration < 0.4 || dur < 0.3) { setGrab(null); setEstado('Muy corto: no lo guardo. Prueba otra vez.'); return; }
-          const d = +Math.min(buf.duration, dur + 0.2, hasta - desde).toFixed(3);
-          setGrab({ a: desde, b: desde + d, pend: true });
-          setPendiente({ blob, buf, en: desde, dur: d, url: URL.createObjectURL(blob) });
-        } catch (e) { setGrab(null); setEstado('No he podido leer la grabación: ' + (e as Error).message); }
-      };
-      rec.current = m;
+      });
+      rec.current = acabar;
       grabandoRef.current = true; setFase('grabando'); setSeg(0);
-      m.start();
     }
   }
 

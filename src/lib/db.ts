@@ -1,4 +1,4 @@
-// Guarda proyectos y vídeos en el propio móvil (IndexedDB). Nada sale del teléfono.
+// Guarda proyectos y vídeos en el propio móvil (IndexedDB). Si conectas tu Google Drive, la copia se hace aparte (copia.ts).
 import type { Project } from '../types';
 
 let dbp: Promise<IDBDatabase> | null = null;
@@ -28,7 +28,14 @@ function tx<T>(store: string, mode: IDBTransactionMode, fn: (s: IDBObjectStore) 
   }));
 }
 
-export const guardarProyecto = (p: Project) => tx('proyectos', 'readwrite', (s) => s.put(JSON.parse(JSON.stringify(p)), p.id));
+/** Avisos de lo que se guarda (para la copia en tu Google Drive). */
+export const alGuardar: { proyecto: ((id: string) => void) | null; archivo: ((clave: string) => void) | null } = { proyecto: null, archivo: null };
+
+export const guardarProyecto = async (p: Project) => {
+  const r = await tx('proyectos', 'readwrite', (s) => s.put(JSON.parse(JSON.stringify(p)), p.id));
+  alGuardar.proyecto?.(p.id);
+  return r;
+};
 export const cargarProyecto = (id: string) => tx<Project | undefined>('proyectos', 'readonly', (s) => s.get(id));
 export const listarProyectos = () => tx<Project[]>('proyectos', 'readonly', (s) => s.getAll());
 export const borrarProyecto = async (p: Project) => {
@@ -58,14 +65,17 @@ export function actualizarProyecto(id: string, fn: (p: Project) => void): Promis
 }
 
 export async function guardarArchivo(clave: string, b: Blob) {
-  try { return await tx('archivos', 'readwrite', (s) => s.put(b, clave)); }
+  try { await tx('archivos', 'readwrite', (s) => s.put(b, clave)); }
   catch (e) {
     // Safari a veces no deja guardar un archivo tal cual («Error preparing Blob/File data»): se guarda su contenido
     console.warn('[guardar] como datos', e);
     const datos = { datos: await b.arrayBuffer(), tipo: b.type };
-    return tx('archivos', 'readwrite', (s) => s.put(datos, clave));
+    await tx('archivos', 'readwrite', (s) => s.put(datos, clave));
   }
+  alGuardar.archivo?.(clave);
 }
+/** Todas las claves de archivos guardados (de todos los proyectos y de la serie). */
+export const todasLasClaves = async () => (await tx<IDBValidKey[]>('archivos', 'readonly', (s) => s.getAllKeys())).map(String);
 export async function cargarArchivo(clave: string): Promise<Blob | undefined> {
   const r = await tx<Blob | { datos: ArrayBuffer; tipo: string } | undefined>('archivos', 'readonly', (s) => s.get(clave));
   return r && !(r instanceof Blob) && 'datos' in r ? new Blob([r.datos], { type: r.tipo }) : r as Blob | undefined;

@@ -1,0 +1,89 @@
+// heymatchamy · copia de seguridad en tu Google Drive.
+// Guarda lo que le manda tu app en la carpeta «heymatchamy - copia de seguridad» de tu Drive (y solo ahí),
+// y se lo devuelve cuando quieres recuperar tus vídeos. No borra nada tuyo.
+var CARPETA = 'heymatchamy - copia de seguridad';
+
+function raiz_() {
+  var it = DriveApp.getFoldersByName(CARPETA);
+  while (it.hasNext()) { var f = it.next(); if (!f.isTrashed()) return f; }
+  return DriveApp.createFolder(CARPETA);
+}
+
+function grupo_(nombre, crear) {
+  var r = raiz_(), it = r.getFoldersByName(nombre);
+  while (it.hasNext()) { var f = it.next(); if (!f.isTrashed()) return f; }
+  return crear ? r.createFolder(nombre) : null;
+}
+
+function archivo_(carpeta, nombre) {
+  var it = carpeta.getFilesByName(nombre);
+  while (it.hasNext()) { var f = it.next(); if (!f.isTrashed()) return f; }
+  return null;
+}
+
+function salida_(o) {
+  return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function doPost(e) {
+  try {
+    var r = JSON.parse(e.postData.contents);
+    var c = grupo_(String(r.grupo), true);
+    // proyecto.json, resumen.json, preferencias.json: se sobrescriben
+    if (r.op === 'texto') {
+      var f = archivo_(c, r.nombre);
+      if (f) f.setContent(r.texto); else c.createFile(r.nombre, r.texto, 'application/json');
+      return salida_({ ok: true });
+    }
+    // un trozo de un vídeo o de un audio (los grandes van en varios trozos)
+    if (r.op === 'parte') {
+      if (r.i === 1) {
+        // empieza una versión nueva de ese archivo: la anterior va a la papelera
+        var fs = c.getFiles();
+        while (fs.hasNext()) { var v = fs.next(); if (!v.isTrashed() && v.getName().indexOf(r.nombre + '__') === 0) v.setTrashed(true); }
+      }
+      var nombre = r.nombre + '__' + ('00' + r.i).slice(-3) + 'de' + ('00' + r.n).slice(-3);
+      var viejo = archivo_(c, nombre);
+      if (viejo) viejo.setTrashed(true);
+      c.createFile(Utilities.newBlob(Utilities.base64Decode(r.datos), r.tipo || 'application/octet-stream', nombre));
+      return salida_({ ok: true });
+    }
+    return salida_({ error: 'No sé hacer eso: ' + r.op });
+  } catch (err) {
+    return salida_({ error: String(err) });
+  }
+}
+
+function doGet(e) {
+  try {
+    var p = e.parameter;
+    if (p.op === 'hola') return salida_({ ok: true, app: 'heymatchamy' });
+    // qué hay guardado: por cada vídeo, su resumen y sus archivos
+    if (p.op === 'lista') {
+      var out = [], gs = raiz_().getFolders();
+      while (gs.hasNext()) {
+        var g = gs.next();
+        if (g.isTrashed()) continue;
+        var fs = g.getFiles(), archivos = [], resumen = null;
+        while (fs.hasNext()) {
+          var f = fs.next();
+          if (f.isTrashed()) continue;
+          var nm = f.getName();
+          if (nm === 'resumen.json') resumen = f.getBlob().getDataAsString();
+          archivos.push({ n: nm, t: f.getSize(), m: f.getMimeType() });
+        }
+        out.push({ grupo: g.getName(), resumen: resumen, archivos: archivos });
+      }
+      return salida_({ ok: true, grupos: out });
+    }
+    // un archivo (o un trozo), para recuperarlo
+    if (p.op === 'leer') {
+      var c = grupo_(p.grupo, false), f2 = c && archivo_(c, p.nombre);
+      if (!f2) return salida_({ error: 'No está en tu Drive: ' + p.grupo + '/' + p.nombre });
+      return salida_({ ok: true, datos: Utilities.base64Encode(f2.getBlob().getBytes()) });
+    }
+    return salida_({ error: 'No sé hacer eso: ' + p.op });
+  } catch (err) {
+    return salida_({ error: String(err) });
+  }
+}

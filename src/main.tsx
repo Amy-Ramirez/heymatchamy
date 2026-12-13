@@ -1,8 +1,12 @@
 import { render } from 'preact'
 import './index.css'
 import { App } from './app.tsx'
+import { iniciarCopia } from './lib/copia'
 
 render(<App />, document.getElementById('app')!)
+
+// copia de seguridad en tu Google Drive (si la has conectado): sube sola lo que cambias
+iniciarCopia()
 
 // la voz con IA ya no está: su clave no se queda guardada en el móvil
 localStorage.removeItem('elevenlabs')
