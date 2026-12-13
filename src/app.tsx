@@ -833,6 +833,8 @@ const escribirEn = (pid: string, fn: (q: Project) => void) => editorVivo.id === 
 let escuchandoVoz = false;
 /** Grabando tu voz: mientras, no se hace nada pesado por detrás. */
 let grabandoVoz = false;
+/** En la pestaña de tu voz: tampoco se revisan tus vídeos por detrás (en el iPhone dejaba el micrófono en silencio). */
+let enVoz = false;
 
 function Editor({ id, salir, inicio }: { id: string; salir: () => void; inicio?: InicioEditor }) {
   const [p, setP] = useState<Project | null>(null);
@@ -933,8 +935,10 @@ function Editor({ id, salir, inicio }: { id: string; salir: () => void; inicio?:
     localStorage.setItem(MARCA, pr.id);
     let partidos = 0;
     try {
-      const libre = async () => { while (grabandoVoz && !cerrado.current) await new Promise((ok) => setTimeout(ok, 500)); };
-      for (const c of pend) {
+      const quieto = () => grabandoVoz || enVoz;
+      const libre = async () => { while (quieto() && !cerrado.current) await new Promise((ok) => setTimeout(ok, 500)); };
+      for (let i = 0; i < pend.length; i++) {
+        const c = pend[i];
         await libre();
         if (cerrado.current) return;
         const b = m.get(c.id);
@@ -942,10 +946,14 @@ function Editor({ id, salir, inicio }: { id: string; salir: () => void; inicio?:
         const a = await abrir(b);
         let piezas: Project['clips'] = [];
         try {
-          const tramos = tramosDe(await buscarCortes(a), c.dur);
+          // se para a mitad si vas a tu voz; ese vídeo se revisa después, entero
+          const tramos = tramosDe(await buscarCortes(a, () => quieto() || cerrado.current), c.dur);
           const thumbs: string[] = [];
           if (tramos.length > 1 || tramos[0][0] > 0.01) for await (const wc of fotogramas(a, tramos.map(([x, y]) => (x + y) / 2), 180)) thumbs.push(wc ? miniatura(wc.canvas) : c.thumb);
           piezas = partirClip(c, tramos, thumbs);
+        } catch (e) {
+          if ((e as Error).message !== 'pausa') throw e;
+          i--; continue;
         } finally { a.input.dispose?.(); }
         await libre();
         if (cerrado.current) return;
@@ -992,6 +1000,7 @@ function Editor({ id, salir, inicio }: { id: string; salir: () => void; inicio?:
   const verEn = (x: number) => { verPend.current = x; pl.current?.seek(x); };
 
   useEffect(() => { if (pl.current) { pl.current.zona = zona; pl.current.dibujar(); } }, [zona]);
+  useEffect(() => { enVoz = tab === 'voz'; return () => { enVoz = false; }; }, [tab]);
 
   // siempre sobre la última versión (al arrastrar llegan muchos cambios seguidos)
   const pRef = useRef<Project | null>(null);
@@ -1310,7 +1319,7 @@ function PanelVoz({ p, t, cambiar, vozRef, tomasRef, player, setGrab, verVideo }
   const [cuenta, setCuenta] = useState(3);
   const [seg, setSeg] = useState(0);
   // lo que acabas de grabar, a falta de darle a guardar
-  const [pendiente, setPendiente] = useState<{ blob: Blob; buf: AudioBuffer; en: number; dur: number; url: string } | null>(null);
+  const [pendiente, setPendiente] = useState<{ blob: Blob; buf: AudioBuffer; en: number; dur: number; url: string; nivel?: 'bien' | 'flojito' | 'nada'; diag?: string } | null>(null);
   const [viendo, setViendo] = useState(false);
   const [estado, setEstado] = useState('');
   const [escuchando, setEscuchando] = useState(escuchandoVoz);
@@ -1372,8 +1381,7 @@ function PanelVoz({ p, t, cambiar, vozRef, tomasRef, player, setGrab, verVideo }
         }
         const d = +Math.min(r.buf.duration, dur + 0.2, hasta - desde).toFixed(3);
         setGrab({ a: desde, b: desde + d, pend: true });
-        setPendiente({ blob: r.blob, buf: r.buf, en: desde, dur: d, url: URL.createObjectURL(r.blob) });
-        if (r.pico < 0.003) setEstado(`Casi no se oye nada en lo que has grabado: escúchalo con ▶ antes de guardarlo. Detalle: ${r.diag}`);
+        setPendiente({ blob: r.blob, buf: r.buf, en: desde, dur: d, url: URL.createObjectURL(r.blob), nivel: r.nivel, diag: r.diag });
       };
       g.empezar(() => {
         pl!.pause(); pl!.silenciar = true; pl!.seek(desde + 0.01); pl!.play();
@@ -1472,11 +1480,17 @@ function PanelVoz({ p, t, cambiar, vozRef, tomasRef, player, setGrab, verVideo }
       </>}
       {pendiente && <div class="tarjeta pendiente">
         <b>🎙 Has grabado de {mmssd(pendiente.en)} a {mmssd(pendiente.en + pendiente.dur)}</b>
+        {pendiente.nivel === 'nada'
+          ? <p class="aviso">🔇 <b>No se oye tu voz en esta grabación</b>: el micrófono ha grabado silencio. No la guardes: dale a «Repetir». Si vuelve a pasar, cierra la app del todo (desliza hacia arriba para quitarla) y ábrela otra vez.<br /><small class="suave">Detalle: {pendiente.diag}</small></p>
+          : <p class="suave">{pendiente.nivel === 'flojito' ? '🔈 Tu voz se oye flojita: si quieres, repítelo más cerca del móvil.' : '🔊 Tu voz se oye bien.'}</p>}
         <div class="fila">
           <button class="btn sec" onClick={ver}>{viendo ? '■ Parar' : '▶ Verlo con mi voz'}</button>
-          <button class="btn sec" onClick={descartar}>🗑 Repetir</button>
+          <button class={pendiente.nivel === 'nada' ? 'btn grande' : 'btn sec'} onClick={descartar}>🗑 Repetir</button>
         </div>
-        <button class="btn grande" onClick={guardar}>✅ Guardar</button>
+        {pendiente.nivel === 'nada'
+          ? <button class="btn sec" onClick={guardar}>Guardar igualmente</button>
+          : <button class="btn grande" onClick={guardar}>✅ Guardar</button>}
+        {estado && <p class="estado">{estado}</p>}
       </div>}
       {fase === 'nada' && !pendiente && estado && <p class="estado">{estado}</p>}
       {cerro && <p class="aviso">La última vez se cerró la app mientras ponía los subtítulos (le faltó memoria). Lo grabado está guardado: dale otra vez a «Generar subtítulos».</p>}

@@ -21,6 +21,31 @@ export async function abrir(blob: Blob): Promise<Abierto> {
   return { input, dur, w, h, hasAudio: !!audio && (await audio.canDecode()), video, audio };
 }
 
+/**
+ * Un audio entero (p. ej. lo que grabas con el micrófono), leído con el mismo lector que el sonido de tus clips.
+ * Sirve cuando Safari no sabe leerlo (o lo lee a medias).
+ */
+export async function audioCompleto(blob: Blob): Promise<AudioBuffer | null> {
+  let input: Input | null = null;
+  try {
+    input = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
+    const pista = await input.getPrimaryAudioTrack();
+    if (!pista || !(await pista.canDecode())) return null;
+    const trozos: { b: AudioBuffer; t: number }[] = [];
+    for await (const { buffer, timestamp } of new AudioBufferSink(pista).buffers()) trozos.push({ b: buffer, t: timestamp });
+    if (!trozos.length) return null;
+    const sr = trozos[0].b.sampleRate;
+    const fin = Math.max(...trozos.map((x) => Math.max(0, x.t) + x.b.duration));
+    const out = new AudioBuffer({ length: Math.max(1, Math.ceil(fin * sr)), numberOfChannels: 1, sampleRate: sr });
+    const d = out.getChannelData(0);
+    for (const { b, t } of trozos) {
+      const o = Math.round(Math.max(0, t) * sr), chs = Array.from({ length: b.numberOfChannels }, (_, c) => b.getChannelData(c));
+      for (let i = 0; i < b.length && o + i < d.length; i++) { let s = 0; for (const ch of chs) s += ch[i]; d[o + i] = s / chs.length; }
+    }
+    return out;
+  } catch { return null; } finally { (input as any)?.dispose?.(); }
+}
+
 /** Devuelve fotogramas pequeños en los instantes pedidos. */
 export async function* fotogramas(a: Abierto, tiempos: number[], ancho = 224) {
   const sink = new CanvasSink(a.video, { width: ancho, poolSize: 2 });

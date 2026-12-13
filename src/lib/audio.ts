@@ -1,6 +1,6 @@
 // Mezcla final de audio: sonido de los clips (bajo), tu voz, y el pitido de las tomas falsas.
 import type { Musica, Project } from '../types';
-import { abrir, audioClip, type Abierto } from './media';
+import { abrir, audioClip, audioCompleto, type Abierto } from './media';
 import { duracionTotal, rangos } from './autoedit';
 import { generarMusica } from './musica';
 import { cargarIntro, clic, ding } from './intro';
@@ -22,8 +22,15 @@ async function musicaPara(p: Project, dur: number): Promise<AudioBuffer> {
 export const SR = 48000;
 
 export async function decodificar(blob: Blob): Promise<AudioBuffer> {
-  const ac = new (window.AudioContext || (window as any).webkitAudioContext)();
-  try { return await ac.decodeAudioData(await blob.arrayBuffer()); } finally { ac.close(); }
+  let fallo: unknown = null;
+  try {
+    const ac = new (window.AudioContext || (window as any).webkitAudioContext)();
+    try { const b = await ac.decodeAudioData(await blob.arrayBuffer()); if (b.duration > 0.05) return b; } finally { ac.close(); }
+  } catch (e) { fallo = e; }
+  // Safari a veces no sabe leer lo que graba el propio iPhone: con el lector de los clips sí
+  const b = await audioCompleto(blob);
+  if (b) return b;
+  throw fallo ?? new Error('Audio vacío');
 }
 
 /** Audio a 16 kHz mono (lo que necesita el transcriptor), calculado a mano: funciona en cualquier Safari. */

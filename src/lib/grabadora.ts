@@ -1,7 +1,8 @@
 // Grabar tu voz sin perderla: se graba a la vez de dos formas, comprimida (la de siempre) y en crudo.
-// En el iPhone, a veces la comprimida no se puede leer o sale casi vacía; entonces se usa la cruda,
-// que no hace falta leer (ya son las muestras del micrófono).
+// En el iPhone, a veces la comprimida no se puede leer, sale casi vacía o en silencio: se usa la que
+// de verdad tenga tu voz. Si ninguna la tiene, se dice claro (nunca se guarda un silencio sin avisar).
 import { decodificar } from './audio';
+import { audioCompleto } from './media';
 
 export interface Grabado {
   blob: Blob | null;
@@ -10,6 +11,10 @@ export interface Grabado {
   seg: number;
   /** volumen más alto (0–1): casi 0 es que el micrófono ha grabado en silencio */
   pico: number;
+  /** no se oye tu voz en ninguna de las dos formas */
+  silencio: boolean;
+  /** cómo se oye, para enseñártelo: «bien», «flojito» o «nada» */
+  nivel: 'bien' | 'flojito' | 'nada';
   /** qué ha pasado, en corto, por si algo falla */
   diag: string;
 }
@@ -36,9 +41,7 @@ export class Grabadora {
     // en crudo: las muestras del micrófono tal cual
     try {
       const AC = window.AudioContext || (window as any).webkitAudioContext;
-      const srMic = this.stream.getAudioTracks()[0]?.getSettings?.().sampleRate;
-      let ac: AudioContext;
-      try { ac = srMic ? new AC({ sampleRate: srMic }) : new AC(); } catch { ac = new AC(); }
+      const ac: AudioContext = new AC();
       const src = ac.createMediaStreamSource(this.stream);
       const sp = ac.createScriptProcessor(4096, 1, 1);
       const cero = ac.createGain(); cero.gain.value = 0; // no se oye por el altavoz
@@ -73,18 +76,29 @@ export class Grabadora {
         const estadoMic = pista ? `${pista.readyState}${pista.muted ? ', silenciado' : ''}` : 'sin micrófono';
         this.stream.getTracks().forEach((x) => x.stop());
         this.ac?.close().catch(() => {});
-        let blob: Blob | null = null, buf: AudioBuffer | null = null;
+        // las dos formas, y se elige la que tiene tu voz
+        const opciones: { via: string; blob: Blob; buf: AudioBuffer }[] = [];
+        let kb = 0;
         if (this.trozos.length) {
-          blob = new Blob(this.trozos, { type: this.tipo });
-          buf = await decodificar(blob).catch((e) => { this.notas.push('leer: ' + (e as Error).message); return null; });
+          const comp = new Blob(this.trozos, { type: this.tipo });
+          kb = Math.round(comp.size / 1024);
+          let b = await decodificar(comp).catch((e) => { this.notas.push('leer: ' + (e as Error).message); return null; });
+          // Safari la ha leído a medias: con el otro lector
+          if (!b || b.duration < seg - 0.5) { const m = await audioCompleto(comp); if (m && m.duration > (b?.duration ?? 0)) b = m; }
+          if (b) opciones.push({ via: 'comprimida', blob: comp, buf: b });
         }
         const crudo = this.bufCrudo();
-        const dComp = buf?.duration ?? 0, dCrudo = crudo?.duration ?? 0;
-        // la comprimida no vale (o se ha quedado corta): la cruda
-        if (crudo && dCrudo >= 0.3 && (!buf || dComp < Math.min(seg, dCrudo) - 0.5)) { buf = crudo; blob = aWav(crudo); }
-        const pico = buf ? picoDe(buf) : 0;
-        const diag = `${seg.toFixed(1)} s grabando · comprimida ${dComp.toFixed(1)} s (${Math.round((this.trozos.reduce((s, x) => s + x.size, 0)) / 1024)} KB) · cruda ${dCrudo.toFixed(1)} s · micro ${estadoMic}${this.notas.length ? ' · ' + this.notas.join(' · ') : ''}`;
-        ok({ blob, buf, seg, pico, diag });
+        if (crudo) opciones.push({ via: 'cruda', blob: aWav(crudo), buf: crudo });
+        const medidas = opciones.map((o) => ({ ...o, ...medir(o.buf) }));
+        const entera = (d: number) => d >= Math.max(0.3, Math.min(seg - 0.5, seg * 0.8));
+        const elegida = medidas.find((o) => entera(o.buf.duration) && o.voz)
+          ?? medidas.find((o) => o.voz && o.buf.duration >= 0.3)
+          ?? [...medidas].filter((o) => o.buf.duration >= 0.3).sort((x, y) => y.rms - x.rms)[0];
+        const blob = elegida?.blob ?? null, buf = elegida?.buf ?? null;
+        const pico = elegida?.pico ?? 0, silencio = !!elegida && !elegida.voz;
+        const nivel = !elegida || silencio ? 'nada' : elegida.rms < 0.01 ? 'flojito' : 'bien';
+        const diag = `${seg.toFixed(1)} s · ${medidas.map((o) => `${o.via} ${o.buf.duration.toFixed(1)} s vol ${(o.rms * 100).toFixed(1)}`).join(' · ') || 'nada grabado'} · ${kb} KB · micro ${estadoMic}${elegida ? ' · uso ' + elegida.via : ''}${this.notas.length ? ' · ' + this.notas.join(' · ') : ''}`;
+        ok({ blob, buf, seg, pico, silencio, nivel, diag });
       };
       if (this.m && this.m.state !== 'inactive') {
         this.m.onstop = () => { fin(); };
@@ -115,10 +129,15 @@ export class Grabadora {
   }
 }
 
-function picoDe(b: AudioBuffer) {
-  let p = 0;
-  for (let c = 0; c < b.numberOfChannels; c++) { const d = b.getChannelData(c); for (let i = 0; i < d.length; i += 4) { const v = Math.abs(d[i]); if (v > p) p = v; } }
-  return p;
+/** Volumen de una grabación: el más alto y el medio. Por debajo de esto no hay voz (silencio o solo ruido). */
+function medir(b: AudioBuffer) {
+  let pico = 0, s = 0, n = 0;
+  for (let c = 0; c < b.numberOfChannels; c++) {
+    const d = b.getChannelData(c);
+    for (let i = 0; i < d.length; i += 4) { const v = Math.abs(d[i]); if (v > pico) pico = v; s += v * v; n++; }
+  }
+  const rms = Math.sqrt(s / Math.max(1, n));
+  return { pico, rms, voz: pico > 0.03 || rms > 0.004 };
 }
 
 /** WAV de 16 bits, una pista (lo que se guarda cuando se usa la grabación en crudo). */

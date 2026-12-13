@@ -25,9 +25,12 @@ export function huella(c: HTMLCanvasElement | OffscreenCanvas) {
 export const dist = (a: number[], b: number[]) => a.reduce((s, x, i) => s + Math.abs(x - b[i]), 0) / a.length;
 
 /** Huellas en esos instantes (el lector reutiliza sus lienzos: se calcula al momento). */
-export async function huellas(a: Abierto, ts: number[]) {
+export async function huellas(a: Abierto, ts: number[], parar?: () => boolean) {
   const out: ReturnType<typeof huella>[] = [];
-  for await (const wc of fotogramas(a, ts, 48)) out.push(wc ? huella(wc.canvas) : { f: [], sat: 0 });
+  for await (const wc of fotogramas(a, ts, 48)) {
+    if (parar?.()) throw new Error('pausa');
+    out.push(wc ? huella(wc.canvas) : { f: [], sat: 0 });
+  }
   return out;
 }
 
@@ -36,11 +39,11 @@ export async function huellas(a: Abierto, ts: number[]) {
  * (mucho mayor que cualquier otro cambio a su alrededor); mover la cámara o cambiar la luz cambia la imagen
  * poco a poco y no cuenta.
  */
-export async function buscarCortes(a: Abierto): Promise<number[]> {
+export async function buscarCortes(a: Abierto, parar?: () => boolean): Promise<number[]> {
   const paso = 0.2;
   if (a.dur < 1) return [];
   const ts = Array.from({ length: Math.max(2, Math.floor((a.dur - 0.05) / paso)) }, (_, i) => +(i * paso).toFixed(3));
-  const hs = await huellas(a, ts);
+  const hs = await huellas(a, ts, parar);
   const ds = hs.map((h, i) => (i && h.f.length && hs[i - 1].f.length ? dist(h.f, hs[i - 1].f) : 0));
   const med = [...ds].sort((x, y) => x - y)[Math.floor(ds.length / 2)] || 1;
   const umbral = Math.max(16, med * 4);
@@ -49,7 +52,7 @@ export async function buscarCortes(a: Abierto): Promise<number[]> {
     if (!(ds[i] > umbral && ds[i] >= (ds[i - 1] ?? 0) && ds[i] >= (ds[i + 1] ?? 0))) continue;
     // fotograma a fotograma (1/30 s) en ese trozo: ¿hay un salto claramente mayor que los demás?
     const fino = Array.from({ length: 8 }, (_, k) => +(ts[i - 1] + k / 30).toFixed(3));
-    const hf = await huellas(a, fino);
+    const hf = await huellas(a, fino, parar);
     const df = hf.slice(1).map((h, k) => (h.f.length && hf[k].f.length ? dist(h.f, hf[k].f) : 0));
     const k = df.reduce((m, x, j) => (x > df[m] ? j : m), 0);
     const segundo = Math.max(...df.filter((_, j) => j !== k), 0);
